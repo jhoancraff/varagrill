@@ -10,6 +10,7 @@ from decimal import Decimal
 from django.db.models import Sum
 from django.utils import timezone
 
+from .lotes_pos import monto_bs_pago
 from .models import (
     VGAbonoCompra,
     VGAbonoGasto,
@@ -104,14 +105,9 @@ def totales_pagos_por_metodo(fecha):
         entry = _metodo_entry(metodo.id, metodo.nombre, metodo.es_efectivo, metodo.moneda, metodo.cuenta_bancaria)
         entry['ventas'] += pago.monto
         if metodo.moneda == 'VES':
-            tasa_pago = (
-                pago.tasa_cambio_referencia
-                or (pago.nota_entrega.tasa_cambio_referencia if pago.nota_entrega_id else None)
-                or (pago.factura.tasa_cambio_referencia if pago.factura_id else None)
-                or tasa_fecha
-            )
-            if tasa_pago:
-                entry['ventas_bs'] += (pago.monto * tasa_pago).quantize(Decimal('0.01'))
+            monto_bs = monto_bs_pago(pago)
+            if monto_bs is not None:
+                entry['ventas_bs'] += monto_bs
             else:
                 entry['_bs_incompleto'] = True
 
@@ -260,8 +256,7 @@ def detalle_ventas_rango(desde, hasta):
             tasa = None
             if metodo.moneda == 'VES':
                 tasa = pago.tasa_cambio_referencia or nota.tasa_cambio_referencia
-                if tasa:
-                    monto_bs = (pago.monto * tasa).quantize(Decimal('0.01'))
+                monto_bs = monto_bs_pago(pago)
             pagos.append({
                 'id': pago.id,
                 'monto': pago.monto,
@@ -832,19 +827,9 @@ def disponibilidad_por_cuenta(fecha):
             continue
         if pago.metodo_pago.es_punto_venta and pago.lote_pos_id:
             continue  # lote-driven: se suma abajo, por lote acreditado
-        tasa = pago.tasa_cambio_referencia
-        if tasa is None and pago.nota_entrega_id:
-            tasa = pago.nota_entrega.tasa_cambio_referencia
-        if tasa is None and pago.factura_id:
-            tasa = pago.factura.tasa_cambio_referencia
-        if tasa is None:
-            # localtime(...).date(), no .date() a secas — mismo bug que en
-            # flujo_bancario_mensual: fecha_pago se guarda en UTC, y en
-            # America/Caracas (UTC-4) un pago de la noche cae en la fecha UTC
-            # del dia siguiente, lo que buscaria la tasa BCV del dia que no es.
-            tasa = tasa_para_fecha(timezone.localtime(pago.fecha_pago).date())
-        if tasa is not None:
-            saldo_bs_por_metodo[pago.metodo_pago_id] = saldo_bs_por_metodo.get(pago.metodo_pago_id, Decimal('0')) + _monto_bs(pago.monto, tasa)
+        monto_bs = monto_bs_pago(pago)
+        if monto_bs is not None:
+            saldo_bs_por_metodo[pago.metodo_pago_id] = saldo_bs_por_metodo.get(pago.metodo_pago_id, Decimal('0')) + monto_bs
         else:
             saldo_bs_incompleto.add(pago.metodo_pago_id)
 
@@ -1160,13 +1145,7 @@ def flujo_bancario_mensual(anio, mes, banco_clave):
         # y ese lookup del ORM SI convierte a hora local solo.
         dia = timezone.localtime(pago.fecha_pago).date()
         entradas_usd[dia] = entradas_usd.get(dia, Decimal('0')) + pago.monto
-        tasa_pago = (
-            pago.tasa_cambio_referencia
-            or (pago.nota_entrega.tasa_cambio_referencia if pago.nota_entrega_id else None)
-            or (pago.factura.tasa_cambio_referencia if pago.factura_id else None)
-            or tasa_para_fecha(dia)
-        )
-        monto_bs = _monto_bs_historico(pago.monto, pago.metodo_pago.moneda, tasa_pago)
+        monto_bs = monto_bs_pago(pago) if pago.metodo_pago.moneda == 'VES' else None
         if monto_bs is not None:
             entradas_bs[dia] = entradas_bs.get(dia, Decimal('0')) + monto_bs
 
@@ -1315,12 +1294,6 @@ def detalle_flujo_bancario_dia(fecha, banco_clave, tipo):
                 origen = f"Abono directo — Pedido #{pago.pedido_id}"
             else:
                 origen = "Pago"
-            tasa_pago = (
-                pago.tasa_cambio_referencia
-                or (pago.nota_entrega.tasa_cambio_referencia if pago.nota_entrega_id else None)
-                or (pago.factura.tasa_cambio_referencia if pago.factura_id else None)
-                or tasa_para_fecha(fecha)
-            )
             movimientos.append({
                 'id': pago.id,
                 'tipo_registro': 'pago',
@@ -1328,7 +1301,7 @@ def detalle_flujo_bancario_dia(fecha, banco_clave, tipo):
                 'nombre': origen,
                 'metodo_pago_nombre': pago.metodo_pago.nombre,
                 'monto': pago.monto,
-                'monto_bs': _monto_bs(pago.monto, pago.metodo_pago.moneda, tasa_pago),
+                'monto_bs': monto_bs_pago(pago) if pago.metodo_pago.moneda == 'VES' else None,
                 'referencia': pago.referencia,
             })
 

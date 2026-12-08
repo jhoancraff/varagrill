@@ -1529,6 +1529,16 @@ class VGPago(models.Model):
         "varagrill.VGLotePOS", on_delete=models.PROTECT, null=True, blank=True, related_name="pagos",
         help_text="Lote de punto de venta al que pertenece este cobro (solo si su metodo_pago es_punto_venta) — ver lotes_pos.asignar_pago_a_lote.",
     )
+    monto_bs_original = models.DecimalField(max_digits=18, decimal_places=2, null=True, blank=True)
+    anulado_en = models.DateTimeField(null=True, blank=True)
+    anulado_por = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.PROTECT, null=True, blank=True,
+        related_name="cobros_anulados",
+    )
+    anulacion_autorizada_por = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.PROTECT, null=True, blank=True,
+        related_name="anulaciones_de_cobro_autorizadas",
+    )
     anulado_por_nota_credito = models.ForeignKey(
         "varagrill.VGNotaCredito", on_delete=models.SET_NULL, null=True, blank=True, related_name="pagos_revertidos",
         help_text="Si no es None, este pago quedó en estado 'anulado' porque una devolución revirtió el documento al que pertenecía — así el cuadre de caja (reportes.py) deja de contarlo automáticamente al filtrar estado='completado', sin perder de qué cuenta/método salió originalmente.",

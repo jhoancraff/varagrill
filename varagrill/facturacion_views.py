@@ -16,7 +16,7 @@ from decimal import Decimal, InvalidOperation
 
 from django.db import models, transaction
 from django.utils import timezone
-from django.views.decorators.csrf import csrf_exempt
+from django.views.decorators.csrf import csrf_exempt, ensure_csrf_cookie
 
 from .api_views import (
     BILLABLE_ORDER_STATES,
@@ -27,7 +27,7 @@ from .api_views import (
     _snapshot_costo_venta_detalles,
     _texto_merma,
 )
-from .auth_helpers import _auth_response, _is_admin_user, _is_cajera_user, _is_owner_or_contador_user
+from .auth_helpers import _autorizar_gerente, _auth_response, _is_admin_user, _is_cajera_user, _is_owner_or_contador_user
 from .delivery import texto_cargo
 from .impresion_lpd import (
     imprimir_cobro_nota_entrega_caja,
@@ -51,7 +51,7 @@ from .models import (
     VGPreFactura,
     VGPreFacturaLinea,
 )
-from .lotes_pos import asignar_pago_a_lote
+from .lotes_pos import ajustar_lote_por_anulacion, asignar_pago_a_lote, monto_bs_pago
 from .tasa_cambio import obtener_tasa_actual
 from .tasa_cuenta import minutos_restantes, prefactura_que_cubre, resolver_tasa_cuenta
 
@@ -394,9 +394,11 @@ def _serialize_prefactura(prefactura):
 
 
 def _serialize_pago(pago):
+    monto_bs = monto_bs_pago(pago) if pago.metodo_pago.moneda == 'VES' else None
     return {
         'id': pago.id,
         'monto': str(pago.monto),
+        'monto_bs': str(monto_bs) if monto_bs is not None else None,
         'metodo_pago': pago.metodo_pago.nombre,
         'metodo_pago_id': pago.metodo_pago_id,
         # Moneda del metodo CON EL QUE SE HIZO ESTE PAGO — no necesariamente la
@@ -907,6 +909,7 @@ def factura_abono_view(request, factura_id):
         pago = VGPago.objects.create(
             factura=factura,
             monto=monto,
+            monto_bs_original=monto_input.quantize(Decimal('0.01')) if factura.moneda == 'VES' and metodo_pago.moneda == 'VES' else None,
             metodo_pago=metodo_pago,
             referencia=referencia,
             estado='completado',
@@ -1183,6 +1186,7 @@ def notas_entrega_view(request):
     })
 
 
+@ensure_csrf_cookie
 def nota_entrega_detail_view(request, nota_id):
     if request.method != 'GET':
         return _auth_response({'ok': False, 'message': 'Metodo no permitido.'}, status=405)
@@ -1244,7 +1248,7 @@ def nota_entrega_abono_view(request, nota_id):
 
     with transaction.atomic():
         try:
-            nota = VGNotaEntrega.objects.select_related('metodo_pago').select_for_update().get(pk=nota_id)
+            nota = VGNotaEntrega.objects.select_related('metodo_pago').select_for_update(of=('self',)).get(pk=nota_id)
         except VGNotaEntrega.DoesNotExist:
             return _auth_response({'ok': False, 'message': 'La nota de entrega no existe.'}, status=404)
 
@@ -1321,6 +1325,7 @@ def nota_entrega_abono_view(request, nota_id):
         pago = VGPago.objects.create(
             nota_entrega=nota,
             monto=monto,
+            monto_bs_original=monto_input.quantize(Decimal('0.01')) if metodo_pago.moneda == 'VES' else None,
             metodo_pago=metodo_pago,
             referencia=referencia,
             estado='completado',
@@ -1387,6 +1392,64 @@ def nota_entrega_abono_view(request, nota_id):
         'impreso': impreso,
         'motivo_no_impreso': motivo_no_impreso,
     }, status=201)
+
+
+def anular_pago(pago, usuario, autorizador, nota_credito=None):
+    pago.estado = 'anulado'
+    pago.anulado_en = timezone.now()
+    pago.anulado_por = usuario
+    pago.anulacion_autorizada_por = autorizador
+    pago.anulado_por_nota_credito = nota_credito
+    pago.save(update_fields=[
+        'estado', 'anulado_en', 'anulado_por', 'anulacion_autorizada_por', 'anulado_por_nota_credito',
+    ])
+    ajustar_lote_por_anulacion(pago, usuario, autorizador)
+
+
+def nota_entrega_abono_anular_view(request, nota_id, pago_id):
+    if request.method != 'POST':
+        return _auth_response({'ok': False, 'message': 'Método no permitido.'}, status=405)
+    if not (_is_admin_user(request.user) or _is_cajera_user(request.user)):
+        return _auth_response({'ok': False, 'message': 'No tienes permiso para anular cobros.'}, status=401)
+
+    try:
+        data = json.loads(request.body)
+    except ValueError:
+        data = None
+    if not isinstance(data, dict):
+        return _auth_response({'ok': False, 'message': 'Formato JSON inválido.'}, status=400)
+
+    try:
+        autorizador = _autorizar_gerente(
+            str(data.get('autorizador_username') or '').strip(),
+            str(data.get('autorizador_password') or ''),
+            request,
+        )
+    except PermissionError as error:
+        return _auth_response({'ok': False, 'message': str(error)}, status=403)
+
+    with transaction.atomic():
+        nota = VGNotaEntrega.objects.select_for_update().filter(pk=nota_id).first()
+        if nota is None:
+            return _auth_response({'ok': False, 'message': 'La nota de entrega no existe.'}, status=404)
+        if nota.estado == 'anulada':
+            return _auth_response({'ok': False, 'message': 'Esta nota de entrega está anulada.'}, status=409)
+
+        pago = nota.pagos.select_for_update().filter(pk=pago_id).first()
+        if pago is None:
+            return _auth_response({'ok': False, 'message': 'El cobro no existe en esta nota.'}, status=404)
+        if pago.estado != 'completado':
+            return _auth_response({'ok': False, 'message': 'Este cobro ya fue anulado.'}, status=409)
+
+        anular_pago(pago, request.user, autorizador)
+        abonado = nota.pagos.filter(estado='completado').aggregate(total=models.Sum('monto'))['total'] or Decimal('0')
+        saldo = max(nota.total - abonado, Decimal('0'))
+        nota.saldo_pendiente = Decimal('0') if abonado and saldo <= TOLERANCIA_CIERRE_ABONO else saldo
+        nota.estado = 'pagada' if nota.saldo_pendiente == 0 else ('abonada_parcial' if abonado else 'pendiente_pago')
+        nota.actualizado_por = request.user
+        nota.save(update_fields=['saldo_pendiente', 'estado', 'actualizado_por', 'fecha_actualizacion'])
+
+    return _auth_response({'ok': True, 'message': 'Cobro anulado correctamente.'})
 
 
 @csrf_exempt

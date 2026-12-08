@@ -1122,6 +1122,55 @@ class KitchenOrdersApiTests(TestCase):
         self.assertEqual(pedido.estado, 'en_preparacion')
         self.assertEqual(detalle.estado, 'en_preparacion')
 
+    @patch('varagrill.api_views.imprimir_comandas_pedido')
+    def test_puede_quitar_y_cancelar_sin_imprimir_en_los_tres_tipos(self, imprimir):
+        for tipo in ('local', 'llevar', 'delivery'):
+            with self.subTest(tipo=tipo):
+                pedido = self._create_order()
+                pedido.tipo_pedido = tipo
+                pedido.save(update_fields=['tipo_pedido'])
+                conservado = pedido.detalles.get()
+                eliminado = VGDetallePedido.objects.create(
+                    pedido=pedido, producto=self.product, precio_unitario='6.50', cantidad=1,
+                )
+                quitar = f'/api/pedidos/{pedido.id}/items/{eliminado.id}/eliminar/'
+                estado = f'/api/pedidos/{pedido.id}/estado/'
+                respuesta = self.client.post(quitar, {
+                    'motivo': 'El cliente cambió el pedido', 'solo_pendiente': True,
+                }, content_type='application/json')
+                self.assertEqual(respuesta.status_code, 200, respuesta.content)
+                self.assertEqual(respuesta.json()['pedido']['total'], '11.50')
+                self.assertEqual(list(pedido.detalles.values_list('id', flat=True)), [conservado.id])
+                respuesta = self.client.post(estado, {
+                    'estado': 'cancelado', 'solo_pendiente': True,
+                }, content_type='application/json')
+                self.assertEqual(respuesta.status_code, 200, respuesta.content)
+                pedido.refresh_from_db()
+                self.assertEqual(pedido.estado, 'cancelado')
+                self.assertEqual(self.client.post(estado, {'estado': 'en_preparacion'},
+                                                  content_type='application/json').status_code, 400)
+                self.assertEqual(self.client.post(f'/api/pedidos/{pedido.id}/reimprimir-comanda/').status_code, 409)
+        imprimir.assert_not_called()
+
+    def test_cancelacion_pendiente_rechaza_pedido_ajeno_y_comanda_ya_enviada(self):
+        pedido = self._create_order()
+        otro_mesero = VGUsuario.objects.create_user(
+            username='otro-mesero', cedula='22345681', email='otro-mesero@varagrill.test',
+            id_role=self.mesero_role,
+        )
+        estado_url = f'/api/pedidos/{pedido.id}/estado/'
+        eliminar_url = f'/api/pedidos/{pedido.id}/items/{pedido.detalles.get().id}/eliminar/'
+        cancelar = {'estado': 'cancelado', 'solo_pendiente': True}
+        quitar = {'motivo': 'El cliente cambió el pedido', 'solo_pendiente': True}
+        self.client.force_login(otro_mesero)
+        self.assertEqual(self.client.post(estado_url, cancelar, content_type='application/json').status_code, 403)
+        self.assertEqual(self.client.post(eliminar_url, quitar, content_type='application/json').status_code, 403)
+        self.client.force_login(self.user)
+        VGPedido.objects.filter(pk=pedido.pk).update(estado='en_preparacion')
+        self.assertEqual(self.client.post(estado_url, cancelar, content_type='application/json').status_code, 409)
+        pedido.refresh_from_db()
+        self.assertEqual(pedido.estado, 'en_preparacion')
+
     def test_kitchen_order_status_rejects_invalid_transition(self):
         pedido = self._create_order(estado='pendiente')
 
@@ -1875,6 +1924,110 @@ class LotesPOSBase(TestCase):
         return next(b for b in bancos if b['nombre'] == nombre)
 
 
+class AnulacionCobroNotaTests(LotesPOSBase):
+    def nueva_nota(self, metodo):
+        return VGNotaEntrega.objects.create(
+            metodo_pago=metodo, moneda=metodo.moneda, total=Decimal('2'),
+            saldo_pendiente=Decimal('2'), tasa_cambio_referencia=Decimal('20000'),
+        )
+
+    def cobrar(self, nota, referencia, monto='2000.01'):
+        with patch('varagrill.facturacion_views.imprimir_cobro_nota_entrega_caja', return_value=(True, None)):
+            respuesta = self.client.post(f'/api/notas-entrega/{nota.pk}/abonos/', {
+                'metodo_pago_id': nota.metodo_pago_id, 'monto': monto, 'referencia': referencia,
+            }, content_type='application/json')
+        self.assertEqual(respuesta.status_code, 201, respuesta.content)
+        return VGPago.objects.get(pk=respuesta.json()['pago']['id'])
+
+    def anular(self, nota, pago, password='claveAdmin123'):
+        return self.client.post(f'/api/notas-entrega/{nota.pk}/abonos/{pago.pk}/anular/', {
+            'autorizador_username': self.admin.username, 'autorizador_password': password,
+        }, content_type='application/json')
+
+    def test_revierte_centimos_exactos_a_pesar_del_cambio_de_tasa(self):
+        banco = VGMetodoPago.objects.create(nombre='Transferencia prueba anulación', moneda='VES', cuenta_bancaria='Prueba')
+        self.pago('0.50', tasa='20000', metodo=banco)
+        self.client.force_login(self.cajera)
+        nota = self.nueva_nota(banco)
+        pago = self.cobrar(nota, 'REF-1')
+        self.assertEqual(pago.monto_bs_original, Decimal('2000.01'))
+        self.assertEqual(self.saldo_banco('Prueba')['saldo_disponible_bs'], Decimal('12000.01'))
+        _set_tasa_actual('23000')
+        self.assertEqual(self.saldo_banco('Prueba')['saldo_disponible_bs'], Decimal('12000.01'))
+        self.assertEqual(self.anular(nota, pago, 'incorrecta').status_code, 403)
+        self.assertEqual(self.anular(self.nueva_nota(banco), pago).status_code, 404)
+        self.assertEqual(self.anular(nota, pago).status_code, 200)
+        self.assertEqual(self.anular(nota, pago).status_code, 409)
+        self.assertEqual(self.saldo_banco('Prueba')['saldo_disponible_bs'], Decimal('10000.00'))
+        pago.refresh_from_db()
+        self.assertEqual(pago.anulado_por, self.cajera)
+        self.assertEqual(pago.anulacion_autorizada_por, self.admin)
+        self.assertIsNotNone(pago.anulado_en)
+        nota.refresh_from_db()
+        self.assertEqual((nota.estado, nota.saldo_pendiente), ('pendiente_pago', Decimal('2')))
+        self.cobrar(nota, 'REF-NUEVA')
+        self.assertEqual(self.saldo_banco('Prueba')['saldo_disponible_bs'], Decimal('12000.01'))
+
+    def test_anula_por_id_un_solo_pago_del_mismo_metodo_en_cada_estado_pos(self):
+        self.client.force_login(self.cajera)
+        for estado in ('abierto', 'cerrado', 'acreditado'):
+            with self.subTest(estado=estado):
+                pos = VGMetodoPago.objects.create(
+                    nombre=f'POS {estado}', moneda='VES', cuenta_bancaria=estado, es_punto_venta=True,
+                )
+                nota = self.nueva_nota(pos)
+                pago = self.cobrar(nota, 'REF-1')
+                otro = self.cobrar(nota, 'REF-2', '37999.99')
+                nota.refresh_from_db()
+                self.assertEqual(nota.estado, 'pagada')
+                lote = pago.lote_pos
+                if estado != 'abierto':
+                    lote = self.cerrar(lote)
+                if estado == 'acreditado':
+                    lote = self.acreditar(lote)
+                campo = 'saldo_disponible_bs' if estado == 'acreditado' else 'por_acreditar_bs'
+                self.assertEqual(self.saldo_banco(estado)[campo], Decimal('40000.00'))
+                self.assertEqual(self.anular(nota, pago).status_code, 200)
+                self.assertEqual(self.anular(nota, pago).status_code, 409)
+                self.assertEqual(self.saldo_banco(estado)[campo], Decimal('37999.99'))
+                nota.refresh_from_db()
+                otro.refresh_from_db()
+                lote.refresh_from_db()
+                self.assertEqual(otro.estado, 'completado')
+                self.assertEqual(nota.estado, 'abonada_parcial')
+                self.assertEqual(nota.saldo_pendiente, pago.monto)
+                self.assertEqual(lote.estado, estado)
+                self.assertIn(f'Cobro #{pago.id} anulado', lote.notas)
+                self.assertIn(self.admin.username, lote.notas)
+
+    def test_devuelve_la_nota_completa_con_un_pago_historico_pos(self):
+        from varagrill.models import VGNotaCredito
+
+        self.client.force_login(self.cajera)
+        nota = self.nueva_nota(self.pos)
+        pago = self.pago('2', metodo=self.pos)
+        nota.pedidos.add(pago.pedido)
+        pago.nota_entrega = nota
+        pago.save(update_fields=['nota_entrega'])
+        lote = self.acreditar(self.cerrar(pago.lote_pos))
+        self.assertEqual(self.saldo_banco('Banesco')['saldo_disponible_bs'], Decimal('200.00'))
+        respuesta = self.client.post('/api/devoluciones/', {
+            'documento_tipo': 'nota_entrega', 'documento_id': nota.pk,
+            'motivo': VGNotaCredito.MOTIVOS[0][0],
+            'tipo_resolucion': 'reembolso',
+            'autorizador_username': self.admin.username, 'autorizador_password': 'claveAdmin123',
+        }, content_type='application/json')
+        self.assertEqual(respuesta.status_code, 201, respuesta.content)
+        nota.refresh_from_db()
+        pago.refresh_from_db()
+        lote.refresh_from_db()
+        self.assertEqual(nota.estado, 'anulada')
+        self.assertEqual(pago.estado, 'anulado')
+        self.assertIsNotNone(pago.anulado_por_nota_credito_id)
+        self.assertEqual(lote.monto_bruto_sistema_bs, Decimal('0'))
+        self.assertEqual(self.saldo_banco('Banesco')['saldo_disponible_bs'], Decimal('0'))
+
+
 class LotePOSCicloTests(LotesPOSBase):
     def test_cobro_pos_crea_y_reutiliza_el_lote_abierto(self):
         p1 = self.pago('40')
@@ -1911,7 +2064,7 @@ class LotePOSCicloTests(LotesPOSBase):
         pago = self.pago('10')
         pago.estado = 'anulado'
         pago.save(update_fields=['estado'])
-        lotes_pos.pago_anulado(pago)
+        lotes_pos.ajustar_lote_por_anulacion(pago, self.admin, self.admin)
         with self.assertRaises(lotes_pos.LoteError):
             self.cerrar(pago.lote_pos)
 
@@ -1920,7 +2073,7 @@ class LotePOSCicloTests(LotesPOSBase):
         p2 = self.pago('60')
         p2.estado = 'anulado'
         p2.save(update_fields=['estado'])
-        lotes_pos.pago_anulado(p2)
+        lotes_pos.ajustar_lote_por_anulacion(p2, self.admin, self.admin)
         lote = VGLotePOS.objects.get(pk=p1.lote_pos_id)
         self.assertEqual(lote.monto_bruto_usd, Decimal('40.000000'))
         self.assertEqual(lote.monto_bruto_sistema_bs, Decimal('4000.00'))
@@ -2182,7 +2335,7 @@ class ImpresionCierreLotePOSTests(LotesPOSBase):
 
         self.assertIn('MOVIMIENTOS DEL LOTE (2)', texto)
         self.assertIn('Pago extra', texto)
-        self.assertIn('Nota 00000001', texto)
+        self.assertIn(f'Nota {nota.codigo}', texto)
         self.assertIn('Bs.200,00', texto)
         self.assertIn('Total en dolares', texto)
 
@@ -6422,6 +6575,7 @@ class TicketsCajaEstiloGraficoTests(TestCase):
         pago = SimpleNamespace(
             id=1, numero_cobro=7, nota_entrega=nota, metodo_pago=SimpleNamespace(nombre='Pago movil', moneda='VES'),
             tasa_cambio_referencia=Decimal('100'), monto=Decimal('5.00'), referencia='ABONO-20261023212109-12',
+            monto_bs_original=Decimal('500.01'),
             saldo_posterior=Decimal('15.00'), fecha_pago=timezone.now(), creado_por=None,
         )
         ticket = _ticket_nota_cobro(pago)
@@ -6430,7 +6584,7 @@ class TicketsCajaEstiloGraficoTests(TestCase):
         self.assertIn('VARAGRILL', texto)
         self.assertIn('NOTA DE COBRO', texto)
         self.assertIn('Nº COB-000007', texto)
-        self.assertIn('MONTO COBRADO: Bs. 500,00', texto)
+        self.assertIn('MONTO COBRADO: Bs. 500,01', texto)
         self.assertIn('Saldo pendiente: Bs. 1.500,00', texto)
         self.assertIn('Tasa: Bs. 100,00 por $1', texto)
         self.assertNotIn('ABONO-', ' '.join(texto))

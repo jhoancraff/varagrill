@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
+import CancelarPedidoPendiente from './CancelarPedidoPendiente';
+import AjustePedidoModal from './AjustePedidoModal';
 import BsAmount from './BsAmount';
 import Toast from './Toast';
 import ImpresionFallidaModal from './ImpresionFallidaModal';
@@ -37,6 +39,9 @@ function PedidoConfirmacionPage({ isMobile, pedidoId, onBack, onIrACaja }) {
   const [pedido, setPedido] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [itemAQuitar, setItemAQuitar] = useState(null);
+  const [quitando, setQuitando] = useState(false);
+  const [errorQuitar, setErrorQuitar] = useState('');
   const [confirmando, setConfirmando] = useState(false);
   const [reimprimiendo, setReimprimiendo] = useState(false);
   // Comanda que no salió en alguna impresora (el pedido igual quedó registrado y en Caja).
@@ -101,6 +106,30 @@ function PedidoConfirmacionPage({ isMobile, pedidoId, onBack, onIrACaja }) {
     }
   };
 
+  const quitarItem = async ({ motivo, cantidad }) => {
+    setQuitando(true);
+    setErrorQuitar('');
+    try {
+      const response = await fetch(`/api/pedidos/${pedidoId}/items/${itemAQuitar.id}/eliminar/`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-CSRFToken': getCookie('csrftoken') || '' },
+        credentials: 'include',
+        body: JSON.stringify({ motivo, cantidad, solo_pendiente: true }),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok || !data.ok) {
+        setErrorQuitar(data.message || 'No se pudo quitar el ítem.');
+        return;
+      }
+      setPedido(data.pedido);
+      setItemAQuitar(null);
+    } catch {
+      setErrorQuitar('Error de red al quitar el ítem.');
+    } finally {
+      setQuitando(false);
+    }
+  };
+
   const handleReimprimir = async () => {
     if (reimprimiendo) return;
     setReimprimiendo(true);
@@ -132,6 +161,17 @@ function PedidoConfirmacionPage({ isMobile, pedidoId, onBack, onIrACaja }) {
 
       <Toast toast={toast} onClose={hideToast} />
       <ImpresionFallidaModal aviso={avisoImpresion} onCerrar={() => setAvisoImpresion(null)} />
+
+      {itemAQuitar ? (
+        <AjustePedidoModal
+          modo="eliminar"
+          item={itemAQuitar}
+          busy={quitando}
+          error={errorQuitar}
+          onClose={() => { if (!quitando) setItemAQuitar(null); }}
+          onConfirmarEliminar={quitarItem}
+        />
+      ) : null}
 
       {loading ? <div style={emptyStyle}>Cargando pedido...</div> : null}
       {!loading && error ? <div style={noticeStyle}>{error}</div> : null}
@@ -186,6 +226,14 @@ function PedidoConfirmacionPage({ isMobile, pedidoId, onBack, onIrACaja }) {
                     </div>
                   ) : null}
                   {item.notas ? <div style={itemExtraStyle}>Nota: {item.notas}</div> : null}
+                  {necesitaConfirmar && pedido.items.length > 1 ? (
+                    <button type="button" style={secondaryButtonStyle} disabled={confirmando} onClick={() => {
+                      setErrorQuitar('');
+                      setItemAQuitar({ id: item.id, nombre: item.producto_nombre, cantidad: item.cantidad, esPorPeso: item.venta_por_peso });
+                    }}>
+                      Quitar ítem
+                    </button>
+                  ) : null}
                 </div>
               ))}
             </div>
@@ -219,20 +267,26 @@ function PedidoConfirmacionPage({ isMobile, pedidoId, onBack, onIrACaja }) {
               {esFacturable ? (
                 <span style={estadoBadgeStyle(true)}>✓ Listo para cobrar en Caja</span>
               ) : (
-                <span style={estadoBadgeStyle(false)}>Aún no está en Caja — confirma primero</span>
+                <span style={estadoBadgeStyle(false)}>
+                  {pedido.estado === 'cancelado' ? 'Pedido cancelado' : 'Aún no está en Caja — confirma primero'}
+                </span>
               )}
             </div>
 
             <div style={actionsRowStyle(isMobile)}>
               {necesitaConfirmar ? (
-                <button type="button" onClick={handleConfirmarEImprimir} disabled={confirmando} style={primaryButtonStyle}>
-                  {confirmando ? 'Enviando...' : 'Confirmar y mandar a imprimir'}
-                </button>
-              ) : (
+                <>
+                  <button type="button" onClick={handleConfirmarEImprimir} disabled={confirmando || quitando} style={primaryButtonStyle}>
+                    {confirmando ? 'Enviando...' : 'Confirmar y mandar a imprimir'}
+                  </button>
+                  <CancelarPedidoPendiente pedidoId={pedido.id} onCancelado={loadPedido}
+                    disabled={confirmando || quitando} style={secondaryButtonStyle} />
+                </>
+              ) : esFacturable ? (
                 <button type="button" onClick={handleReimprimir} disabled={reimprimiendo} style={secondaryButtonStyle}>
                   {reimprimiendo ? 'Reimprimiendo...' : 'Reimprimir comanda'}
                 </button>
-              )}
+              ) : null}
               <button
                 type="button"
                 onClick={onIrACaja}

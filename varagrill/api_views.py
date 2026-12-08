@@ -297,7 +297,7 @@ def _notify_cocina_event(event_name, pedido, actor_user, previous_estado=None):
     # o None si este evento no imprime: así la vista puede decirle al mesero que la
     # comanda física NO salió aunque el pedido ya quedó registrado y visible en Caja.
     impresion = None
-    if event_name == 'PEDIDO_ACTUALIZADO' and pedido.estado == 'en_preparacion' and previous_estado != 'listo':
+    if event_name == 'PEDIDO_ACTUALIZADO' and pedido.estado == 'en_preparacion' and previous_estado == 'pendiente':
         try:
             impresion = resumir_resultados_impresion(imprimir_comandas_pedido(pedido))
         except Exception:
@@ -2224,7 +2224,8 @@ def pedido_detalle_eliminar_view(request, pedido_id, detalle_id):
     tarde para que el mismo lo reordene desde cero (pedido_update_view exige
     'pendiente'; esto no). Reservado a cajera/admin/contador — el mismo
     criterio que la excepcion de mesa en pedido_create_view: son quienes
-    atienden la mesa desde caja, no el mesero dueño del pedido.
+    atienden la mesa desde caja. El dueño del pedido también puede quitar
+    ítems mientras está pendiente de enviar.
 
     El motivo es obligatorio (ver VGAjustePedido): deja un rastro auditable
     de por que se toco el pedido de otra persona, no solo que se toco. La
@@ -2238,9 +2239,6 @@ def pedido_detalle_eliminar_view(request, pedido_id, detalle_id):
 
     if not request.user.is_authenticated:
         return _auth_response({'ok': False, 'message': 'Debes iniciar sesion.'}, status=401)
-
-    if not (_is_cajera_user(request.user) or _is_admin_user(request.user)):
-        return _auth_response({'ok': False, 'message': 'No tienes permiso para quitar items de un pedido.'}, status=401)
 
     try:
         data = json.loads(request.body.decode('utf-8')) if request.body else {}
@@ -2259,6 +2257,15 @@ def pedido_detalle_eliminar_view(request, pedido_id, detalle_id):
             pedido = VGPedido.objects.select_for_update().get(pk=pedido_id)
         except VGPedido.DoesNotExist:
             return _auth_response({'ok': False, 'message': 'El pedido no existe.'}, status=404)
+
+        if not (
+            _is_cajera_user(request.user) or _is_admin_user(request.user)
+            or (pedido.estado == 'pendiente' and pedido.usuario_id == request.user.pk)
+        ):
+            return _auth_response({'ok': False, 'message': 'No tienes permiso para quitar ítems de este pedido.'}, status=403)
+
+        if data.get('solo_pendiente') and pedido.estado != 'pendiente':
+            return _auth_response({'ok': False, 'message': 'El pedido ya no está pendiente de enviar.'}, status=409)
 
         if pedido.estado not in MESA_ABIERTA_ORDER_STATES:
             return _auth_response(
@@ -2327,7 +2334,7 @@ def pedido_detalle_eliminar_view(request, pedido_id, detalle_id):
         )
         .get(pk=pedido.id)
     )
-    _notify_cocina_event('PEDIDO_ACTUALIZADO', pedido, request.user)
+    _notify_cocina_event('PEDIDO_ACTUALIZADO', pedido, request.user, previous_estado=pedido.estado)
 
     mensaje = (
         f'Se quitó "{producto_nombre}" del pedido #{pedido.id}.' if es_eliminacion_total
@@ -6746,6 +6753,14 @@ def kitchen_order_status_update_view(request, pedido_id):
         except VGPedido.DoesNotExist:
             return _auth_response({'ok': False, 'message': 'El pedido no existe.'}, status=404)
 
+        if next_state == 'cancelado':
+            if data.get('solo_pendiente') and pedido.estado != 'pendiente':
+                return _auth_response({'ok': False, 'message': 'El pedido ya no está pendiente de enviar.'}, status=409)
+            if pedido.estado == 'pendiente' and pedido.usuario_id != request.user.pk and not (
+                _is_admin_user(request.user) or _is_cajera_user(request.user)
+            ):
+                return _auth_response({'ok': False, 'message': 'No tienes permiso para cancelar este pedido.'}, status=403)
+
         allowed_next = transitions.get(pedido.estado, set())
         if next_state not in allowed_next:
             return _auth_response(
@@ -6821,6 +6836,9 @@ def pedido_reimprimir_comanda_view(request, pedido_id):
         pedido = VGPedido.objects.prefetch_related('detalles').get(pk=pedido_id)
     except VGPedido.DoesNotExist:
         return _auth_response({'ok': False, 'message': 'El pedido no existe.'}, status=404)
+
+    if pedido.estado in ('pendiente', 'cancelado'):
+        return _auth_response({'ok': False, 'message': 'El pedido no tiene una comanda vigente para reimprimir.'}, status=409)
 
     # El frontend puede pedir reintentar solo las impresoras que fallaron (lista de
     # 'ip:puerto'), para no duplicar la comanda en las que sí imprimieron.

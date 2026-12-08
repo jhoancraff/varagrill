@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import BsAmount from './BsAmount';
+import CancelarPedidoPendiente from './CancelarPedidoPendiente';
 import AjustePedidoModal from './AjustePedidoModal';
 import ImpresionFallidaModal from './ImpresionFallidaModal';
 import useExchangeRate from '../hooks/useExchangeRate';
@@ -178,12 +179,13 @@ function MesasAtendidasPage({ isMobile, onBack, onAddRoundToTable, onNuevoPedido
     }
   };
 
-  const abrirAjuste = (modo, pedidoId, item) => {
+  const abrirAjuste = (modo, pedidoId, item, soloPendiente = false) => {
     setAjusteError('');
     setRequiereUsuarioMover(false);
     setAjusteModal({
       modo,
       pedidoId,
+      soloPendiente,
       item: { id: item.id, nombre: item.producto_nombre, cantidad: item.cantidad, esPorPeso: Boolean(item.peso_gramos) },
     });
   };
@@ -274,7 +276,7 @@ function MesasAtendidasPage({ isMobile, onBack, onAddRoundToTable, onNuevoPedido
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'X-CSRFToken': getCookie('csrftoken') || '' },
         credentials: 'include',
-        body: JSON.stringify({ motivo, cantidad }),
+        body: JSON.stringify({ motivo, cantidad, solo_pendiente: ajusteModal.soloPendiente }),
       });
       const data = await response.json().catch(() => ({}));
       if (!response.ok || !data.ok) {
@@ -402,7 +404,7 @@ function MesasAtendidasPage({ isMobile, onBack, onAddRoundToTable, onNuevoPedido
             {selectedMesa.pedidos.map((pedido) => {
               const impreso = pedido.estado !== 'pendiente';
               const items = pedido.detalles || [];
-              const puedeAjustarItems = canGestionarItems
+              const puedeAjustarItems = (canGestionarItems || !impreso)
                 && pedido.estado !== 'pagado'
                 && pedido.estado !== 'cancelado'
                 && items.length > 1;
@@ -469,12 +471,14 @@ function MesasAtendidasPage({ isMobile, onBack, onAddRoundToTable, onNuevoPedido
                           ) : null}
                           {puedeAjustarItems ? (
                             <>
-                              <button type="button" onClick={() => abrirAjuste('eliminar', pedido.id, item)} style={removeItemButtonStyle}>
+                              <button type="button" onClick={() => abrirAjuste('eliminar', pedido.id, item, !impreso)} style={removeItemButtonStyle}>
                                 Quitar item
                               </button>
-                              <button type="button" onClick={() => abrirAjuste('mover', pedido.id, item)} style={moveItemButtonStyle}>
-                                Mover a otra mesa
-                              </button>
+                              {canGestionarItems ? (
+                                <button type="button" onClick={() => abrirAjuste('mover', pedido.id, item)} style={moveItemButtonStyle}>
+                                  Mover a otra mesa
+                                </button>
+                              ) : null}
                             </>
                           ) : null}
                         </div>
@@ -483,6 +487,10 @@ function MesasAtendidasPage({ isMobile, onBack, onAddRoundToTable, onNuevoPedido
                   </div>
 
                   {pedido.notas ? <p style={orderNoteStyle}>Nota: {pedido.notas}</p> : null}
+                  {!impreso ? (
+                    <CancelarPedidoPendiente pedidoId={pedido.id} onCancelado={() => fetchMesas()}
+                      disabled={Boolean(prepBusyMap[pedido.id])} style={removeItemButtonStyle} />
+                  ) : null}
 
                   {pedido.estado === 'pendiente' && !pedidoPendienteUnico ? (
                     <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 10 }}>

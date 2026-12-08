@@ -107,6 +107,8 @@ function NotasEntregaHistorialPage({ isMobile, onBack, embedded = false, refresh
   const [savingAbono, setSavingAbono] = useState(false);
   const [confirmCambioMetodo, setConfirmCambioMetodo] = useState(null); // { metodo_anterior, metodo_nuevo, message }
 
+  const [cobroAAnular, setCobroAAnular] = useState(null);
+  const anulacionEnCurso = useRef(false);
   const [devolucionOpen, setDevolucionOpen] = useState(false);
   const [devolucionMotivo, setDevolucionMotivo] = useState(MOTIVOS_DEVOLUCION[0].valor);
   const [devolucionTipoResolucion, setDevolucionTipoResolucion] = useState(TIPOS_RESOLUCION_DEVOLUCION[0].valor);
@@ -349,7 +351,12 @@ function NotasEntregaHistorialPage({ isMobile, onBack, embedded = false, refresh
     }
   };
 
-  const handleAbrirDevolucion = () => {
+  const montoCobro = (pago) => pago.moneda === 'VES'
+    ? (pago.monto_bs == null ? 'Importe histórico en Bs no disponible' : formatBsRaw(pago.monto_bs))
+    : formatMontoDocumento(pago.monto, pago.moneda, pago.tasa_cambio_referencia);
+
+  const handleAbrirDevolucion = (pago = null) => {
+    setCobroAAnular(pago);
     setDevolucionMotivo(MOTIVOS_DEVOLUCION[0].valor);
     setDevolucionTipoResolucion(TIPOS_RESOLUCION_DEVOLUCION[0].valor);
     setDevolucionMontoAjuste('');
@@ -370,6 +377,39 @@ function NotasEntregaHistorialPage({ isMobile, onBack, embedded = false, refresh
     }
     if (!devolucionUser.trim() || !devolucionPass) {
       setDevolucionError('El Gerente/Supervisor debe indicar su usuario y contraseña.');
+      return;
+    }
+    if (cobroAAnular) {
+      if (anulacionEnCurso.current) return;
+      anulacionEnCurso.current = true;
+      setDevolucionSaving(true);
+      setDevolucionError('');
+      try {
+        const response = await fetch(`/api/notas-entrega/${selectedNotaId}/abonos/${cobroAAnular.id}/anular/`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-CSRFToken': getCookie('csrftoken') || '' },
+          credentials: 'include',
+          body: JSON.stringify({
+            autorizador_username: devolucionUser.trim(),
+            autorizador_password: devolucionPass,
+          }),
+        });
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok || !data.ok) {
+          setDevolucionError(data.message || 'No se pudo anular el cobro.');
+          return;
+        }
+        setDevolucionOpen(false);
+        setDevolucionPass('');
+        setFeedbackType('success');
+        setFeedback(data.message);
+        await Promise.all([fetchNotas(desde, hasta), fetchNotaDetalle(selectedNotaId)]);
+      } catch {
+        setDevolucionError('Error de red al anular el cobro.');
+      } finally {
+        anulacionEnCurso.current = false;
+        setDevolucionSaving(false);
+      }
       return;
     }
     if (devolucionTipoResolucion === 'ajuste_parcial' && !devolucionSaldarCompleto && !(Number(devolucionMontoAjuste) > 0)) {
@@ -653,9 +693,16 @@ function NotasEntregaHistorialPage({ isMobile, onBack, embedded = false, refresh
               <div style={emptyStateStyle}>Cargando nota de entrega...</div>
             ) : (
               <>
-                <div style={{ color: 'var(--vg-f-ffb0b0)', fontWeight: 800, fontSize: 12, textTransform: 'uppercase', letterSpacing: '0.06em' }}>
-                  Nota de entrega {notaDetalle.codigo}
-                </div>
+                <header style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+                  <div style={{ color: 'var(--vg-f-ffb0b0)', fontWeight: 800, fontSize: 12, textTransform: 'uppercase', letterSpacing: '0.06em' }}>
+                    Nota de entrega {notaDetalle.codigo}
+                  </div>
+                  {notaDetalle.estado !== 'anulada' ? (
+                    <button type="button" onClick={() => handleAbrirDevolucion()} style={devolucionButtonStyle}>
+                      Anular nota de entrega / devolución
+                    </button>
+                  ) : null}
+                </header>
                 <div style={{ color: 'var(--vg-f-d2c4c4)', fontSize: 13 }}>
                   {new Date(notaDetalle.fecha_emision).toLocaleString('es-VE')}
                   {' · '}
@@ -691,27 +738,28 @@ function NotasEntregaHistorialPage({ isMobile, onBack, embedded = false, refresh
                   </div>
                 ) : null}
 
-                {notaDetalle.estado !== 'anulada' ? (
-                  <button type="button" onClick={handleAbrirDevolucion} style={devolucionButtonStyle}>
-                    Devolución / ajuste
-                  </button>
-                ) : (
+                {notaDetalle.estado === 'anulada' ? (
                   <div style={{ color: 'var(--vg-f-ffb0b0)', fontWeight: 700, fontSize: 13 }} title={notaDetalle.motivo_anulacion}>
                     Anulada — {notaDetalle.motivo_anulacion || 'sin motivo registrado'}
                   </div>
-                )}
+                ) : null}
 
                 {notaDetalle.pagos.length > 0 ? (
                   <div style={{ display: 'grid', gap: 4 }}>
                     <div style={{ color: 'var(--vg-f-9fe3b0)', fontWeight: 700, fontSize: 12, textTransform: 'uppercase' }}>Abonos registrados</div>
                     {notaDetalle.pagos.map((pago) => (
-                      <div key={pago.id} style={lineaRowStyle}>
+                      <div key={pago.id} style={{ ...lineaRowStyle, flexWrap: 'wrap', gap: 8 }}>
                         <span>
                           {pago.codigo_cobro ? `${pago.codigo_cobro} · ` : ''}{pago.metodo_pago} — {new Date(pago.fecha_pago).toLocaleString('es-VE')}
                           {pago.referencia && !esReferenciaAutogenerada(pago.referencia) ? ` · Ref: ${pago.referencia}` : ''}
                         </span>
-                        <span style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-                          {formatMontoDocumento(pago.monto, pago.moneda, pago.tasa_cambio_referencia || tasaCambio)}
+                        <span style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
+                          {montoCobro(pago)}
+                          {notaDetalle.estado !== 'anulada' ? (
+                            <button type="button" onClick={() => handleAbrirDevolucion(pago)} style={devolucionButtonStyle}>
+                              Anular cobro
+                            </button>
+                          ) : null}
                           {pago.numero_cobro ? (
                             <button type="button" onClick={() => handleReimprimirCobro(pago)} style={secondaryButtonStyle}>
                               Reimprimir
@@ -825,175 +873,196 @@ function NotasEntregaHistorialPage({ isMobile, onBack, embedded = false, refresh
         <div style={backdropStyle} onClick={devolucionSaving ? undefined : () => setDevolucionOpen(false)}>
           <form
             onSubmit={handleConfirmarDevolucion}
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="titulo-devolucion"
             style={devolucionCardStyle}
             onClick={(event) => event.stopPropagation()}
           >
-            <div style={{ color: 'var(--vg-text-strong)', fontSize: 18, fontWeight: 800 }}>
-              {devolucionTipoResolucion === 'ajuste_parcial'
-                ? 'Ajustar nota cobrada'
-                : devolucionTipoResolucion === 'canje_item'
-                  ? 'Cambiar un ítem'
-                  : 'Anular pedido cobrado'}
-            </div>
-            <p style={{ margin: 0, color: 'var(--vg-f-d2c3c3)', fontSize: 13, lineHeight: 1.5 }}>
-              {devolucionTipoResolucion === 'ajuste_parcial'
-                ? `Esto emite una nota de crédito y le baja el total/saldo pendiente a ${notaDetalle?.codigo} sin anularla. Requiere autorización de un Gerente/Supervisor.`
-                : devolucionTipoResolucion === 'canje_item'
-                  ? `Esto NO anula ${notaDetalle?.codigo} — solo marca merma del ítem elegido y emite una nota de crédito. El resto de la cuenta sigue igual. Requiere autorización de un Gerente/Supervisor.`
-                  : `Esto anula ${notaDetalle?.codigo} al 100% y emite una nota de crédito. Requiere autorización de un Gerente/Supervisor.`}
-            </p>
-
-            <label style={dateFieldStyle}>
-              <span style={dateLabelStyle}>¿Qué pasa con el dinero?</span>
-              <select
-                value={devolucionTipoResolucion}
-                onChange={(event) => setDevolucionTipoResolucion(event.target.value)}
-                style={selectStyle}
-                className="admin-dark-select"
-              >
-                {TIPOS_RESOLUCION_DEVOLUCION.map((tipo) => (
-                  <option key={tipo.valor} value={tipo.valor}>{tipo.etiqueta}</option>
-                ))}
-              </select>
-              <span style={{ color: 'var(--vg-f-a89999)', fontSize: 11.5, lineHeight: 1.4 }}>
-                {TIPOS_RESOLUCION_DEVOLUCION.find((tipo) => tipo.valor === devolucionTipoResolucion)?.ayuda}
-              </span>
-            </label>
-
-            {devolucionTipoResolucion === 'ajuste_parcial' ? (
+            {cobroAAnular ? (
               <>
-                <label style={{ ...dateFieldStyle, display: 'flex', flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-                  <input
-                    type="checkbox"
-                    checked={devolucionSaldarCompleto}
-                    onChange={(event) => setDevolucionSaldarCompleto(event.target.checked)}
-                  />
-                  <span style={{ color: 'var(--vg-f-f2e6e6)', fontSize: 13 }}>
-                    Saldar el saldo pendiente completo
-                    {notaDetalle ? (
-                      <> — {notaDetalle.moneda === 'VES' && notaDetalle.saldo_pendiente_bs_vigente
-                        ? formatBsRaw(notaDetalle.saldo_pendiente_bs_vigente)
-                        : `$${Number(notaDetalle.saldo_pendiente).toFixed(2)}`}</>
-                    ) : null}
-                  </span>
-                </label>
-                {devolucionSaldarCompleto ? (
-                  <span style={{ color: 'var(--vg-f-a89999)', fontSize: 11.5, marginTop: -4 }}>
-                    Deja el saldo en exactamente $0.00 — no hay que calcular ni escribir ningún monto en Bs.
-                  </span>
-                ) : (
-                  <label style={dateFieldStyle}>
-                    <span style={dateLabelStyle}>
-                      Monto del ajuste ({notaDetalle?.moneda === 'VES' ? 'Bs' : '$'})
-                    </span>
-                    <input
-                      type="number"
-                      min="0.01"
-                      step="0.01"
-                      placeholder={notaDetalle?.moneda === 'VES' ? 'Ej: 8500.00' : 'Ej: 10.00'}
-                      value={devolucionMontoAjuste}
-                      onChange={(event) => setDevolucionMontoAjuste(event.target.value)}
-                      style={inputStyle}
-                    />
-                    {notaDetalle?.moneda === 'VES' ? (
-                      <span style={{ color: 'var(--vg-f-a89999)', fontSize: 11.5 }}>
-                        Se convierte a dólares a Bs. {Number(notaDetalle.tasa_cobro_vigente || notaDetalle.tasa_cambio_referencia || 0).toFixed(2)}/$ (la misma tasa que usarías para cobrar el saldo hoy).
-                      </span>
-                    ) : null}
-                  </label>
-                )}
+                <div id="titulo-devolucion" style={{ color: 'var(--vg-text-strong)', fontSize: 18, fontWeight: 800 }}>
+                  Anular cobro
+                </div>
+                <p style={{ margin: 0 }}>
+                  {cobroAAnular.metodo_pago} · {montoCobro(cobroAAnular)}
+                  {cobroAAnular.referencia && !esReferenciaAutogenerada(cobroAAnular.referencia)
+                    ? ` · Ref: ${cobroAAnular.referencia}` : ''}
+                </p>
+                <p style={{ margin: 0 }}>El importe volverá al saldo por cobrar de la nota.</p>
               </>
-            ) : null}
-
-            {devolucionTipoResolucion === 'canje_item' ? (
+            ) : (
               <>
+                <div id="titulo-devolucion" style={{ color: 'var(--vg-text-strong)', fontSize: 18, fontWeight: 800 }}>
+                  {devolucionTipoResolucion === 'ajuste_parcial'
+                    ? 'Ajustar nota cobrada'
+                    : devolucionTipoResolucion === 'canje_item'
+                      ? 'Cambiar un ítem'
+                      : 'Anular nota de entrega completa'}
+                </div>
+                <p style={{ margin: 0, color: 'var(--vg-f-d2c3c3)', fontSize: 13, lineHeight: 1.5 }}>
+                  {devolucionTipoResolucion === 'ajuste_parcial'
+                    ? `Esto emite una nota de crédito y le baja el total/saldo pendiente a ${notaDetalle?.codigo} sin anularla. Requiere autorización de un Gerente/Supervisor.`
+                    : devolucionTipoResolucion === 'canje_item'
+                      ? `Esto NO anula ${notaDetalle?.codigo} — solo marca merma del ítem elegido y emite una nota de crédito. El resto de la cuenta sigue igual. Requiere autorización de un Gerente/Supervisor.`
+                      : `Esto anula ${notaDetalle?.codigo} al 100% y emite una nota de crédito. Requiere autorización de un Gerente/Supervisor.`}
+                </p>
+
                 <label style={dateFieldStyle}>
-                  <span style={dateLabelStyle}>¿Qué ítem se cambia?</span>
+                  <span style={dateLabelStyle}>¿Qué pasa con el dinero?</span>
                   <select
-                    value={devolucionItemId}
-                    onChange={(event) => setDevolucionItemId(event.target.value)}
+                    value={devolucionTipoResolucion}
+                    onChange={(event) => setDevolucionTipoResolucion(event.target.value)}
                     style={selectStyle}
                     className="admin-dark-select"
                   >
-                    <option value="">Selecciona un ítem...</option>
-                    {(notaDetalle?.items || []).map((item) => (
-                      <option key={item.detalle_id} value={item.detalle_id}>
-                        {item.cantidad}x {item.producto} — ${Number(item.subtotal).toFixed(2)} (pedido #{item.pedido_id})
-                      </option>
+                    {TIPOS_RESOLUCION_DEVOLUCION.map((tipo) => (
+                      <option key={tipo.valor} value={tipo.valor}>{tipo.etiqueta}</option>
+                    ))}
+                  </select>
+                  <span style={{ color: 'var(--vg-f-a89999)', fontSize: 11.5, lineHeight: 1.4 }}>
+                    {TIPOS_RESOLUCION_DEVOLUCION.find((tipo) => tipo.valor === devolucionTipoResolucion)?.ayuda}
+                  </span>
+                </label>
+
+                {devolucionTipoResolucion === 'ajuste_parcial' ? (
+                  <>
+                    <label style={{ ...dateFieldStyle, display: 'flex', flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                      <input
+                        type="checkbox"
+                        checked={devolucionSaldarCompleto}
+                        onChange={(event) => setDevolucionSaldarCompleto(event.target.checked)}
+                      />
+                      <span style={{ color: 'var(--vg-f-f2e6e6)', fontSize: 13 }}>
+                        Saldar el saldo pendiente completo
+                        {notaDetalle ? (
+                          <> — {notaDetalle.moneda === 'VES' && notaDetalle.saldo_pendiente_bs_vigente
+                            ? formatBsRaw(notaDetalle.saldo_pendiente_bs_vigente)
+                            : `$${Number(notaDetalle.saldo_pendiente).toFixed(2)}`}</>
+                        ) : null}
+                      </span>
+                    </label>
+                    {devolucionSaldarCompleto ? (
+                      <span style={{ color: 'var(--vg-f-a89999)', fontSize: 11.5, marginTop: -4 }}>
+                        Deja el saldo en exactamente $0.00 — no hay que calcular ni escribir ningún monto en Bs.
+                      </span>
+                    ) : (
+                      <label style={dateFieldStyle}>
+                        <span style={dateLabelStyle}>
+                          Monto del ajuste ({notaDetalle?.moneda === 'VES' ? 'Bs' : '$'})
+                        </span>
+                        <input
+                          type="number"
+                          min="0.01"
+                          step="0.01"
+                          placeholder={notaDetalle?.moneda === 'VES' ? 'Ej: 8500.00' : 'Ej: 10.00'}
+                          value={devolucionMontoAjuste}
+                          onChange={(event) => setDevolucionMontoAjuste(event.target.value)}
+                          style={inputStyle}
+                        />
+                        {notaDetalle?.moneda === 'VES' ? (
+                          <span style={{ color: 'var(--vg-f-a89999)', fontSize: 11.5 }}>
+                            Se convierte a dólares a Bs. {Number(notaDetalle.tasa_cobro_vigente || notaDetalle.tasa_cambio_referencia || 0).toFixed(2)}/$ (la misma tasa que usarías para cobrar el saldo hoy).
+                          </span>
+                        ) : null}
+                      </label>
+                    )}
+                  </>
+                ) : null}
+
+                {devolucionTipoResolucion === 'canje_item' ? (
+                  <>
+                    <label style={dateFieldStyle}>
+                      <span style={dateLabelStyle}>¿Qué ítem se cambia?</span>
+                      <select
+                        value={devolucionItemId}
+                        onChange={(event) => setDevolucionItemId(event.target.value)}
+                        style={selectStyle}
+                        className="admin-dark-select"
+                      >
+                        <option value="">Selecciona un ítem...</option>
+                        {(notaDetalle?.items || []).map((item) => (
+                          <option key={item.detalle_id} value={item.detalle_id}>
+                            {item.cantidad}x {item.producto} — ${Number(item.subtotal).toFixed(2)} (pedido #{item.pedido_id})
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <label style={{ ...dateFieldStyle, display: 'flex', flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                      <input
+                        type="checkbox"
+                        checked={devolucionSaldarCompleto}
+                        onChange={(event) => setDevolucionSaldarCompleto(event.target.checked)}
+                      />
+                      <span style={{ color: 'var(--vg-f-f2e6e6)', fontSize: 13 }}>
+                        Saldar el saldo pendiente completo
+                        {notaDetalle ? (
+                          <> — {notaDetalle.moneda === 'VES' && notaDetalle.saldo_pendiente_bs_vigente
+                            ? formatBsRaw(notaDetalle.saldo_pendiente_bs_vigente)
+                            : `$${Number(notaDetalle.saldo_pendiente).toFixed(2)}`}</>
+                        ) : null}
+                      </span>
+                    </label>
+                    {devolucionSaldarCompleto ? (
+                      <span style={{ color: 'var(--vg-f-a89999)', fontSize: 11.5, marginTop: -4 }}>
+                        Deja el saldo en exactamente $0.00 — no hay que calcular ni escribir ningún monto en Bs.
+                      </span>
+                    ) : (
+                      <label style={dateFieldStyle}>
+                        <span style={dateLabelStyle}>
+                          Monto a descontar si el reemplazo vale menos (opcional, en {notaDetalle?.moneda === 'VES' ? 'Bs' : '$'})
+                        </span>
+                        <input
+                          type="number"
+                          min="0"
+                          step="0.01"
+                          placeholder="Vacío = mismo valor, no cambia el total"
+                          value={devolucionMontoAjuste}
+                          onChange={(event) => setDevolucionMontoAjuste(event.target.value)}
+                          style={inputStyle}
+                        />
+                        {notaDetalle?.moneda === 'VES' && devolucionMontoAjuste ? (
+                          <span style={{ color: 'var(--vg-f-a89999)', fontSize: 11.5 }}>
+                            Se convierte a dólares a Bs. {Number(notaDetalle.tasa_cobro_vigente || notaDetalle.tasa_cambio_referencia || 0).toFixed(2)}/$.
+                          </span>
+                        ) : null}
+                      </label>
+                    )}
+                  </>
+                ) : null}
+
+                <label style={dateFieldStyle}>
+                  <span style={dateLabelStyle}>Motivo de la devolución</span>
+                  <select
+                    value={devolucionMotivo}
+                    onChange={(event) => setDevolucionMotivo(event.target.value)}
+                    style={selectStyle}
+                    className="admin-dark-select"
+                  >
+                    {MOTIVOS_DEVOLUCION.map((motivo) => (
+                      <option key={motivo.valor} value={motivo.valor}>{motivo.etiqueta}</option>
                     ))}
                   </select>
                 </label>
-                <label style={{ ...dateFieldStyle, display: 'flex', flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-                  <input
-                    type="checkbox"
-                    checked={devolucionSaldarCompleto}
-                    onChange={(event) => setDevolucionSaldarCompleto(event.target.checked)}
+
+                <label style={dateFieldStyle}>
+                  <span style={dateLabelStyle}>Detalle (opcional)</span>
+                  <textarea
+                    value={devolucionDetalle}
+                    onChange={(event) => setDevolucionDetalle(event.target.value)}
+                    style={{ ...inputStyle, minHeight: 60, resize: 'vertical', fontFamily: 'inherit' }}
+                    placeholder="Explica brevemente qué pasó..."
                   />
-                  <span style={{ color: 'var(--vg-f-f2e6e6)', fontSize: 13 }}>
-                    Saldar el saldo pendiente completo
-                    {notaDetalle ? (
-                      <> — {notaDetalle.moneda === 'VES' && notaDetalle.saldo_pendiente_bs_vigente
-                        ? formatBsRaw(notaDetalle.saldo_pendiente_bs_vigente)
-                        : `$${Number(notaDetalle.saldo_pendiente).toFixed(2)}`}</>
-                    ) : null}
-                  </span>
                 </label>
-                {devolucionSaldarCompleto ? (
-                  <span style={{ color: 'var(--vg-f-a89999)', fontSize: 11.5, marginTop: -4 }}>
-                    Deja el saldo en exactamente $0.00 — no hay que calcular ni escribir ningún monto en Bs.
-                  </span>
-                ) : (
-                  <label style={dateFieldStyle}>
-                    <span style={dateLabelStyle}>
-                      Monto a descontar si el reemplazo vale menos (opcional, en {notaDetalle?.moneda === 'VES' ? 'Bs' : '$'})
-                    </span>
-                    <input
-                      type="number"
-                      min="0"
-                      step="0.01"
-                      placeholder="Vacío = mismo valor, no cambia el total"
-                      value={devolucionMontoAjuste}
-                      onChange={(event) => setDevolucionMontoAjuste(event.target.value)}
-                      style={inputStyle}
-                    />
-                    {notaDetalle?.moneda === 'VES' && devolucionMontoAjuste ? (
-                      <span style={{ color: 'var(--vg-f-a89999)', fontSize: 11.5 }}>
-                        Se convierte a dólares a Bs. {Number(notaDetalle.tasa_cobro_vigente || notaDetalle.tasa_cambio_referencia || 0).toFixed(2)}/$.
-                      </span>
-                    ) : null}
-                  </label>
-                )}
+
               </>
-            ) : null}
-
-            <label style={dateFieldStyle}>
-              <span style={dateLabelStyle}>Motivo de la devolución</span>
-              <select
-                value={devolucionMotivo}
-                onChange={(event) => setDevolucionMotivo(event.target.value)}
-                style={selectStyle}
-                className="admin-dark-select"
-              >
-                {MOTIVOS_DEVOLUCION.map((motivo) => (
-                  <option key={motivo.valor} value={motivo.valor}>{motivo.etiqueta}</option>
-                ))}
-              </select>
-            </label>
-
-            <label style={dateFieldStyle}>
-              <span style={dateLabelStyle}>Detalle (opcional)</span>
-              <textarea
-                value={devolucionDetalle}
-                onChange={(event) => setDevolucionDetalle(event.target.value)}
-                style={{ ...inputStyle, minHeight: 60, resize: 'vertical', fontFamily: 'inherit' }}
-                placeholder="Explica brevemente qué pasó..."
-              />
-            </label>
+            )}
 
             <div style={{ borderTop: '1px solid rgba(var(--vg-ink), 0.08)', paddingTop: 10, display: 'grid', gap: 8 }}>
               <span style={{ ...dateLabelStyle, color: 'var(--vg-f-ffcf7d)' }}>Autorización de Gerente/Supervisor</span>
               <input
                 type="text"
+                aria-label="Usuario del Gerente/Supervisor"
                 placeholder="Usuario del Gerente/Supervisor"
                 value={devolucionUser}
                 onChange={(event) => setDevolucionUser(event.target.value)}
@@ -1002,6 +1071,7 @@ function NotasEntregaHistorialPage({ isMobile, onBack, embedded = false, refresh
               />
               <input
                 type="password"
+                aria-label="Contraseña del Gerente/Supervisor"
                 placeholder="Contraseña"
                 value={devolucionPass}
                 onChange={(event) => setDevolucionPass(event.target.value)}
@@ -1021,8 +1091,8 @@ function NotasEntregaHistorialPage({ isMobile, onBack, embedded = false, refresh
               >
                 Cancelar
               </button>
-              <button type="submit" style={devolucionButtonStyle} disabled={devolucionSaving}>
-                {devolucionSaving ? 'Procesando...' : 'Confirmar devolución'}
+              <button type="submit" style={devolucionButtonStyle} disabled={devolucionSaving || !devolucionUser.trim() || !devolucionPass}>
+                {devolucionSaving ? 'Procesando...' : cobroAAnular ? 'Sí, anular cobro' : 'Confirmar devolución'}
               </button>
             </div>
           </form>

@@ -3,6 +3,7 @@ Helpers de autenticacion/roles compartidos entre las vistas del restaurante
 (api_views.py) y las de contabilidad (contabilidad_views.py), para que
 ninguno de los dos dependa del otro solo por estas funciones chicas.
 """
+from django.contrib.auth import authenticate
 from django.http import JsonResponse
 
 
@@ -79,3 +80,12 @@ def _is_gerente_user(user):
     el código de devoluciones.
     """
     return _is_admin_user(user)
+
+
+def _autorizar_gerente(username, password, request=None):
+    autorizador = authenticate(request, username=username, password=password)
+    if autorizador is None:
+        raise PermissionError('Credenciales de autorización inválidas.')
+    if not _is_gerente_user(autorizador):
+        raise PermissionError('El usuario autorizador no tiene rango de Gerente/Supervisor.')
+    return autorizador

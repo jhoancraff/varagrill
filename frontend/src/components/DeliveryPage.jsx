@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import BsAmount from './BsAmount';
+import CancelarPedidoPendiente from './CancelarPedidoPendiente';
 import AjustePedidoModal from './AjustePedidoModal';
 import ImpresionFallidaModal from './ImpresionFallidaModal';
 import useExchangeRate from '../hooks/useExchangeRate';
@@ -120,10 +121,11 @@ function DeliveryPage({ isMobile, onBack, onAddRoundToDelivery, onNuevoPedido, o
     setSelectedGrupoId(null);
   };
 
-  const abrirAjuste = (pedidoId, item) => {
+  const abrirAjuste = (pedidoId, item, soloPendiente = false) => {
     setAjusteError('');
     setAjusteModal({
       pedidoId,
+      soloPendiente,
       item: { id: item.id, nombre: item.producto_nombre, cantidad: item.cantidad, esPorPeso: Boolean(item.peso_gramos) },
     });
   };
@@ -189,7 +191,7 @@ function DeliveryPage({ isMobile, onBack, onAddRoundToDelivery, onNuevoPedido, o
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'X-CSRFToken': getCookie('csrftoken') || '' },
         credentials: 'include',
-        body: JSON.stringify({ motivo, cantidad }),
+        body: JSON.stringify({ motivo, cantidad, solo_pendiente: ajusteModal.soloPendiente }),
       });
       const data = await response.json().catch(() => ({}));
       if (!response.ok || !data.ok) {
@@ -317,7 +319,7 @@ function DeliveryPage({ isMobile, onBack, onAddRoundToDelivery, onNuevoPedido, o
                             </button>
                           ) : null}
                           {puedeAjustarItems ? (
-                            <button type="button" onClick={() => abrirAjuste(pedido.id, item)} style={removeItemButtonStyle}>
+                            <button type="button" onClick={() => abrirAjuste(pedido.id, item, !impreso)} style={removeItemButtonStyle}>
                               Quitar item
                             </button>
                           ) : null}
@@ -329,6 +331,10 @@ function DeliveryPage({ isMobile, onBack, onAddRoundToDelivery, onNuevoPedido, o
                   {pedido.notas ? <p style={orderNoteStyle}>Nota: {pedido.notas}</p> : null}
 
                   <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 10 }}>
+                    {!impreso ? (
+                      <CancelarPedidoPendiente pedidoId={pedido.id} onCancelado={() => fetchGrupos()}
+                        disabled={Boolean(prepBusyMap[pedido.id])} style={removeItemButtonStyle} />
+                    ) : null}
                     {pedido.estado === 'pendiente' && !pedidoPendienteUnico ? (
                       <button
                         type="button"

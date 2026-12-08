@@ -26,15 +26,14 @@ import logging
 from datetime import date, timedelta
 from decimal import Decimal
 
-from django.contrib.auth import authenticate
 from django.db import transaction
 from django.db.models import Count, Sum
 from django.db.models.functions import TruncDate
 from django.utils import timezone
 from django.views.decorators.csrf import csrf_exempt
 
-from .auth_helpers import _auth_response, _is_admin_user, _is_cajera_user, _is_gerente_user
-from .facturacion_views import _tasa_conversion_vigente
+from .auth_helpers import _auth_response, _autorizar_gerente, _is_admin_user, _is_cajera_user
+from .facturacion_views import _tasa_conversion_vigente, anular_pago
 from .models import (
     VGCorrelativoFiscal,
     VGCreditoCliente,
@@ -45,7 +44,6 @@ from .models import (
     VGNotaEntrega,
     VGPago,
 )
-from .lotes_pos import pago_anulado
 from .reportes import tasa_para_fecha
 from .tasa_cambio import obtener_tasa_actual
 
@@ -74,11 +72,7 @@ def _validar_autorizacion_y_documento(documento_tipo, documento_id, motivo, tipo
     de revertir_y_reabrir_pedido/aplicar_ajuste_parcial porque ambos lo necesitan
     igual.
     """
-    autorizador = authenticate(username=autorizador_username, password=autorizador_password)
-    if autorizador is None:
-        raise PermissionError('Credenciales de autorización inválidas.')
-    if not _is_gerente_user(autorizador):
-        raise PermissionError('El usuario autorizador no tiene rango de Gerente/Supervisor.')
+    autorizador = _autorizar_gerente(autorizador_username, autorizador_password)
 
     if motivo not in dict(VGNotaCredito.MOTIVOS):
         raise ValueError('Debes seleccionar un motivo de devolución válido.')
@@ -444,14 +438,11 @@ def revertir_y_reabrir_pedido(documento_tipo, documento_id, usuario, motivo, mot
     # credito, no efectivo), asi que los VGPago quedan intactos a proposito.
     pagos_revertidos = []
     if tipo_resolucion == 'reembolso':
-        pagos_revertidos = list(documento.pagos.filter(estado='completado'))
+        pagos_revertidos = list(
+            documento.pagos.filter(estado='completado').select_for_update().order_by('lote_pos_id', 'pk')
+        )
         for pago in pagos_revertidos:
-            pago.estado = 'anulado'
-            pago.anulado_por_nota_credito = nota_credito
-            pago.save(update_fields=['estado', 'anulado_por_nota_credito'])
-            # Si el cobro era de punto de venta y su lote sigue abierto, se
-            # recalcula la sumatoria del lote sin ese cobro.
-            pago_anulado(pago)
+            anular_pago(pago, usuario, autorizador, nota_credito)
 
     # 'canje' NO clona el pedido aca: en vez de adivinar que plato nuevo
     # quiere el cliente (el original ya no sirve, por eso lo esta devolviendo),

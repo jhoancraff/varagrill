@@ -484,7 +484,10 @@ def _ticket_nota_cobro(pago, es_reimpresion=False):
         ticket.campo('Tasa:', f'Bs. {_formatear_bs(tasa)} por $1')
     ticket.separador()
     ticket.fila('Total de la nota:', monto_texto(nota.total))
-    ticket.fila('MONTO COBRADO:', monto_texto(pago.monto), negrita=True)
+    monto_cobrado = monto_texto(pago.monto)
+    if metodo.moneda == 'VES' and pago.monto_bs_original is not None:
+        monto_cobrado = f'Bs. {_formatear_bs(pago.monto_bs_original)}'
+    ticket.fila('MONTO COBRADO:', monto_cobrado, negrita=True)
     if pago.saldo_posterior is not None:
         if pago.saldo_posterior > 0:
             ticket.fila('Saldo pendiente:', monto_texto(pago.saldo_posterior))
@@ -727,7 +730,7 @@ def _build_cierre_lote_pos_bytes(lote, es_reimpresion=False):
     registro el sistema contra el cierre de lote que imprime el punto fisico. Los
     montos en Bs usan la tasa congelada de cada cobro (nunca la de hoy).
     """
-    from .lotes_pos import _tasa_de_ingreso_extra, _tasa_de_pago  # import tardio: evita ciclos entre modulos
+    from .lotes_pos import _tasa_de_ingreso_extra, monto_bs_pago  # import tardio: evita ciclos entre modulos
 
     datos_fiscales = VGDatosFiscalesEmisor.objects.first()
     pagos = list(
@@ -783,7 +786,7 @@ def _build_cierre_lote_pos_bytes(lote, es_reimpresion=False):
     for fecha_movimiento, tipo_movimiento, movimiento in movimientos:
         if tipo_movimiento == 'pago':
             monto = movimiento.monto
-            tasa = _tasa_de_pago(movimiento)
+            monto_bs = monto_bs_pago(movimiento)
             origen = _origen_pago_corto(movimiento)
             detalle = _cliente_pago_corto(movimiento)
             referencia = movimiento.referencia if movimiento.referencia and not movimiento.referencia.startswith('ABONO-') else ''
@@ -796,7 +799,7 @@ def _build_cierre_lote_pos_bytes(lote, es_reimpresion=False):
             detalle = f'Nota {movimiento.nota_entrega.codigo}' if movimiento.nota_entrega_id else ''
             if movimiento.descripcion:
                 detalle = f'{detalle} {movimiento.descripcion}'.strip()
-        monto_bs = (monto * tasa).quantize(Decimal('0.01')) if tasa else None
+            monto_bs = (monto * tasa).quantize(Decimal('0.01')) if tasa else None
         total_usd += monto
         if monto_bs is not None:
             total_bs += monto_bs

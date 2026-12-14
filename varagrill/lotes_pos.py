@@ -21,12 +21,14 @@ Todo cambio de estado corre en transaction.atomic con select_for_update y es
 idempotente: repetir una accion sobre un lote que ya la tiene aplicada se rechaza,
 nunca duplica montos.
 """
+import json
 from decimal import Decimal
 
 from django.db import IntegrityError, transaction
 from django.utils import timezone
+from django.utils.crypto import salted_hmac
 
-from .models import VGCorreccionMetodoPago, VGCorrelativoFiscal, VGIngresoExtra, VGLotePOS, VGPago
+from .models import VGCorreccionMetodoPago, VGCorrelativoFiscal, VGIngresoExtra, VGLotePOS, VGPago, VGTrasladoLotePOS
 
 SEIS_DECIMALES = Decimal('0.000001')
 CENTIMOS = Decimal('0.01')
@@ -76,6 +78,11 @@ def _tasa_de_ingreso_extra(ingreso):
     return ingreso.tasa_cambio_referencia or _tasa_para_fecha(timezone.localtime(ingreso.fecha_creacion).date())
 
 
+def monto_bs_ingreso_extra(ingreso):
+    tasa = _tasa_de_ingreso_extra(ingreso)
+    return (ingreso.monto * tasa).quantize(CENTIMOS) if tasa else None
+
+
 def recalcular_lote(lote, forzar=False):
     """
     Vuelve a sumar los cobros e ingresos extra vigentes de un lote ABIERTO. Un
@@ -90,9 +97,7 @@ def recalcular_lote(lote, forzar=False):
         bruto_bs += monto_bs_pago(pago) or Decimal('0')
     for ingreso in _ingresos_extra_vigentes(lote):
         bruto_usd += ingreso.monto
-        tasa = _tasa_de_ingreso_extra(ingreso)
-        if tasa:
-            bruto_bs += (ingreso.monto * tasa).quantize(CENTIMOS)
+        bruto_bs += monto_bs_ingreso_extra(ingreso) or Decimal('0')
     lote.monto_bruto_usd = bruto_usd.quantize(SEIS_DECIMALES)
     lote.monto_bruto_sistema_bs = bruto_bs
     lote.save(update_fields=['monto_bruto_usd', 'monto_bruto_sistema_bs', 'fecha_actualizacion'])
@@ -321,6 +326,127 @@ def revertir_acreditacion(lote, usuario, motivo):
         return lote
 
 
+def _saldos(lote, usd=Decimal('0'), bs=Decimal('0')):
+    return {
+        'usd': str((lote.monto_bruto_usd + usd).quantize(SEIS_DECIMALES)),
+        'bs': str((lote.monto_bruto_sistema_bs + bs).quantize(CENTIMOS)),
+    }
+
+
+def _resumen_traslado(registro, origen, destino):
+    es_pago = isinstance(registro, VGPago)
+    bs = monto_bs_pago(registro) if es_pago else monto_bs_ingreso_extra(registro)
+    if bs is None:
+        raise LoteError('No se pudo determinar el importe en bolívares de este movimiento.')
+    usd = registro.monto
+    pagos = _pagos_vigentes(origen)
+    extras = _ingresos_extra_vigentes(origen)
+    if es_pago:
+        pagos = pagos.exclude(pk=registro.pk)
+    else:
+        extras = extras.exclude(pk=registro.pk)
+    return {
+        'tipo': 'pago' if es_pago else registro.tipo, 'registro_id': registro.pk,
+        'monto_usd': str(usd), 'monto_bs': str(bs),
+        'anula_origen': origen.estado == 'cerrado' and not pagos.exists() and not extras.exists(),
+        'saldos': {
+            'origen': {'antes': _saldos(origen), 'despues': _saldos(origen, -usd, -bs)},
+            'destino': {'antes': _saldos(destino), 'despues': _saldos(destino, usd, bs)},
+        },
+    }
+
+
+def _guardar_traslado(registro, origen, destino, usuario, motivo, resumen):
+    """Se invoca dentro de la transacción, con los registros ya bloqueados."""
+    registro.lote_pos = destino
+    registro.save(update_fields=['lote_pos', 'metodo_pago'])
+    etiqueta = 'cobro' if isinstance(registro, VGPago) else registro.get_tipo_display().lower()
+    actor = _etiqueta_usuario(usuario)
+    detalle = f'[{_sello()}] {actor} trasladó {etiqueta} #{registro.pk}'
+    if destino:
+        detalle += f' del lote #{origen.numero} al lote #{destino.numero}: {motivo}'
+        _anotar(destino, detalle)
+        recalcular_lote(destino, forzar=True)
+        destino.actualizado_por = usuario
+        destino.save(update_fields=['notas', 'actualizado_por', 'fecha_actualizacion'])
+    else:
+        detalle += f' a la cuenta {registro.metodo_pago.nombre} (fuera de lotes): {motivo}'
+    _anotar(origen, detalle)
+    recalcular_lote(origen, forzar=True)
+    if origen.estado == 'cerrado' and not _pagos_vigentes(origen).exists() and not _ingresos_extra_vigentes(origen).exists():
+        origen.estado = 'anulado'
+        _anotar(origen, 'Anulado automáticamente al quedar sin movimientos.')
+    origen.actualizado_por = usuario
+    origen.save(update_fields=['estado', 'notas', 'actualizado_por', 'fecha_actualizacion'])
+    if destino:
+        saldos = resumen['saldos']
+        if (_saldos(origen) != saldos['origen']['despues'] or _saldos(destino) != saldos['destino']['despues']
+                or (origen.estado == 'anulado') != resumen['anula_origen']):
+            raise LoteError('Los totales no coinciden con los movimientos. Revisa ambos lotes antes de continuar.')
+        VGTrasladoLotePOS.objects.create(
+            origen=origen, destino=destino, usuario=usuario, nombre_usuario=actor, motivo=motivo,
+            tipo=resumen['tipo'], registro_id=registro.pk, monto_usd=registro.monto,
+            monto_bs=Decimal(resumen['monto_bs']), saldos=saldos,
+        )
+    return origen
+
+
+@transaction.atomic
+def trasladar_movimiento(origen_id, destino_id, tipo, registro_id, usuario, *, confirmar=False, motivo='', version=None):
+    """Previsualiza sin escrituras o confirma la misma operación, incluso entre cierres."""
+    if tipo not in ('pago', 'propina', 'pago_extra'):
+        raise LoteError('Tipo de movimiento inválido.')
+    if confirmar and (not isinstance(motivo, str) or not motivo.strip()):
+        raise LoteError('El motivo es obligatorio.')
+    if origen_id == destino_id:
+        raise LoteError('Elige un lote de destino distinto del origen.')
+    modelo = VGPago if tipo == 'pago' else VGIngresoExtra
+    registro = modelo.objects.select_for_update().filter(pk=registro_id, lote_pos_id=origen_id).first()
+    if not registro or (tipo != 'pago' and registro.tipo != tipo):
+        raise LoteError('El movimiento no pertenece al lote indicado. Actualiza el detalle.')
+    if tipo == 'pago' and registro.estado != 'completado':
+        raise LoteError('Solo se pueden trasladar cobros completados.')
+
+    # Orden estable incluso si dos usuarios mueven en sentidos opuestos.
+    ids = [origen_id] if destino_id == 'nuevo' else [origen_id, destino_id]
+    lotes = {lote.pk: lote for lote in VGLotePOS.objects.select_for_update().filter(pk__in=ids).order_by('pk')}
+    origen = lotes[origen_id]
+    metodo = registro.metodo_pago
+    if origen.estado not in ESTADOS_NO_ACREDITADOS or not metodo.es_punto_venta or origen.metodo_pago_id != metodo.pk:
+        raise LoteError('El movimiento debe provenir de un lote POS abierto o cerrado del mismo punto.')
+    if destino_id == 'nuevo':
+        if VGLotePOS.objects.filter(metodo_pago=metodo, estado='abierto').exists():
+            raise LoteError('Ya existe un lote abierto. Actualiza el detalle para elegirlo.')
+        destino = VGLotePOS(metodo_pago=metodo, cuenta_bancaria=metodo.cuenta_bancaria,
+                            moneda=metodo.moneda, fecha_operacion=timezone.localdate())
+    else:
+        destino = lotes.get(destino_id)
+    if not destino or destino.estado not in ESTADOS_NO_ACREDITADOS:
+        raise LoteError('El destino debe ser un lote abierto o cerrado sin acreditar.')
+    if (destino.metodo_pago_id != metodo.pk or destino.cuenta_bancaria != origen.cuenta_bancaria
+            or destino.moneda != origen.moneda):
+        raise LoteError('Ambos lotes deben corresponder al mismo punto de venta, cuenta y moneda.')
+
+    resumen = _resumen_traslado(registro, origen, destino)
+    resumen['fecha_origen'] = origen.fecha_operacion.isoformat()
+    resumen['fecha_destino'] = destino.fecha_operacion.isoformat()
+    resumen['estado_destino'] = destino.get_estado_display()
+    # La firma vincula la confirmación al movimiento y las dos versiones mostradas.
+    datos = [usuario.pk, origen.pk, destino.pk, origen.fecha_actualizacion, destino.fecha_actualizacion,
+             origen.estado, destino.estado, resumen]
+    firma = salted_hmac('traslado-pos', json.dumps(datos, default=str, sort_keys=True), algorithm='sha256').hexdigest()
+    if not confirmar:
+        return {**resumen, 'version': firma}
+    if version != firma:
+        raise LoteError('La vista previa cambió. Actualízala y revisa los saldos antes de confirmar.')
+    if destino_id == 'nuevo':
+        destino = obtener_o_crear_lote_abierto(metodo, usuario)
+        if destino.pagos.exists() or destino.ingresos_extra.exists():
+            raise LoteError('Se abrió otro lote. Actualiza el detalle antes de confirmar.')
+    _guardar_traslado(registro, origen, destino, usuario, motivo.strip(), resumen)
+    return origen, destino
+
+
 def mover_pago_de_lote(pago, usuario, motivo, metodo_destino=None):
     """
     Saca un cobro de un lote CERRADO al que no pertenece (por ejemplo, se dieron
@@ -341,7 +467,10 @@ def mover_pago_de_lote(pago, usuario, motivo, metodo_destino=None):
     if not motivo:
         raise LoteError('El motivo es obligatorio.')
     with transaction.atomic():
+        origen_esperado = pago.lote_pos_id
         pago = VGPago.objects.select_for_update().select_related('metodo_pago').get(pk=pago.pk)
+        if pago.lote_pos_id != origen_esperado:
+            raise LoteError('El cobro cambió de lote. Actualiza el detalle.')
         if not pago.lote_pos_id:
             raise LoteError('Este cobro no esta en ningun lote.')
         if pago.estado != 'completado':
@@ -366,27 +495,10 @@ def mover_pago_de_lote(pago, usuario, motivo, metodo_destino=None):
         destino = None
         if pago.metodo_pago.es_punto_venta:
             destino = obtener_o_crear_lote_abierto(pago.metodo_pago, usuario)
-        pago.lote_pos = destino
-        pago.save(update_fields=['metodo_pago', 'lote_pos'])
-
-        # El lote cerrado vuelve a sumar solo lo que le queda; si no queda nada, se anula.
-        origen = VGLotePOS.objects.select_related('metodo_pago').get(pk=origen.pk)
-        recalcular_lote(origen, forzar=True)
-        hacia = (
-            f'al lote #{destino.numero}' if destino
-            else f'a la cuenta {pago.metodo_pago.nombre} (fuera de lotes)'
-        )
-        _anotar(origen, f'[{_sello()}] {_etiqueta_usuario(usuario)} saco el cobro #{pago.id} y lo paso {hacia}: {motivo}')
-        if not _pagos_vigentes(origen).exists() and not _ingresos_extra_vigentes(origen).exists():
-            origen.estado = 'anulado'
-            _anotar(origen, 'Anulado automaticamente: se quedo sin movimientos.')
-        origen.actualizado_por = usuario
-        origen.save(update_fields=['estado', 'notas', 'actualizado_por', 'fecha_actualizacion'])
-        if destino:
-            _anotar(destino, f'[{_sello()}] Recibio el cobro #{pago.id} del lote #{origen.numero}: {motivo}')
-            destino.save(update_fields=['notas', 'fecha_actualizacion'])
-            recalcular_lote(destino)
-        return origen
+            if not cambia_metodo and (origen.cuenta_bancaria != destino.cuenta_bancaria or origen.moneda != destino.moneda):
+                raise LoteError('Ambos lotes deben corresponder a la misma cuenta y moneda.')
+        resumen = _resumen_traslado(pago, origen, destino) if destino else None
+        return _guardar_traslado(pago, origen, destino, usuario, motivo, resumen)
 
 
 def agregar_ingreso_extra_a_lote(ingreso, lote_destino, usuario, motivo, nota_entrega=None):

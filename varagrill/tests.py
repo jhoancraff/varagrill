@@ -2619,6 +2619,141 @@ class MoverCobroDeLoteCerradoTests(LotesPOSBase):
         self.assertEqual(post(action='mover_pago', lote_id=lote_a.id, pago_id=lote_b.pagos.first().id, motivo='x').status_code, 400)
 
 
+class TrasladosLotePOSTests(LotesPOSBase):
+    url = '/api/admin/lotes-pos/'
+
+    def setUp(self):
+        super().setUp()
+        self.client.force_login(self.admin)
+        self.cobro = self.pago('12.345678')
+        self.cobro.monto_bs_original = Decimal('1234.57')
+        self.cobro.save(update_fields=['monto_bs_original'])
+        self.origen = self.cerrar(self.cobro.lote_pos)
+        self.destino = self.pago('7').lote_pos
+
+    def post(self, version=None, **datos):
+        payload = dict(lote_id=self.origen.pk, destino_id=self.destino.pk, tipo='pago',
+                       registro_id=self.cobro.pk, motivo='Cierre del punto', version=version,
+                       action='previsualizar_traslado' if version is None else 'trasladar_movimiento')
+        payload.update(datos)
+        return self.client.post(self.url, data=json.dumps(payload), content_type='application/json')
+
+    def detalle(self, lote):
+        return self.client.get(self.url, {'lote_id': lote.pk}).json()['lote']
+
+    def test_cerrado_a_cerrado_historial_saldos_y_reintento(self):
+        self.cerrar(self.destino)
+        self.origen.fecha_operacion = self.hoy - timedelta(days=1)
+        self.origen.save(update_fields=['fecha_operacion'])
+        previo = self.saldo_banco('Banesco')
+        vista = self.post().json()['vista']
+        self.assertTrue(vista['anula_origen'])
+        self.assertNotEqual(vista['fecha_origen'], vista['fecha_destino'])
+        self.assertEqual(vista['saldos']['destino']['despues'], {'usd': '19.345678', 'bs': '1934.57'})
+        self.assertEqual(self.detalle(self.origen)['traslados'], [])
+        self.assertEqual(self.post(vista['version'], motivo=' ').status_code, 400)
+        self.assertEqual(self.post(vista['version']).status_code, 200)
+        self.assertEqual(self.post(vista['version']).status_code, 400)
+        self.cobro.refresh_from_db()
+        self.assertEqual(self.cobro.lote_pos_id, self.destino.pk)
+        self.assertEqual(self.cobro.monto_bs_original, Decimal('1234.57'))
+        self.assertEqual(self.cobro.tasa_cambio_referencia, Decimal('100'))
+        for lote, estado in [(self.origen, 'anulado'), (self.destino, 'cerrado')]:
+            detalle = self.detalle(lote)
+            self.assertEqual(detalle['estado'], estado)
+            traslado, = detalle['traslados']
+            self.assertEqual(traslado['saldos'], vista['saldos'])
+            self.assertEqual(traslado['motivo'], 'Cierre del punto')
+            self.assertEqual(traslado['usuario'], self.admin.username)
+        actual = self.saldo_banco('Banesco')
+        for campo in ('saldo_disponible', 'por_acreditar_usd', 'por_acreditar_bs'):
+            self.assertEqual(previo[campo], actual[campo])
+
+    def test_abierto_a_cerrado_extras_conservan_nota_y_tasa(self):
+        nota = VGNotaEntrega.objects.create(metodo_pago=self.pos)
+        for tipo in ('propina', 'pago_extra'):
+            ingreso = VGIngresoExtra.objects.create(tipo=tipo, nota_entrega=nota, metodo_pago=self.pos,
+                                                    monto=Decimal('2.50'), tasa_cambio_referencia=Decimal('99.99'))
+            lotes_pos.asignar_ingreso_extra_a_lote(ingreso, self.admin)
+            datos = dict(lote_id=self.destino.pk, destino_id=self.origen.pk, tipo=tipo, registro_id=ingreso.pk)
+            vista = self.post(**datos).json()['vista']
+            self.assertEqual(vista['monto_bs'], '249.98')
+            self.assertEqual(self.post(vista['version'], **datos).status_code, 200)
+            ingreso.refresh_from_db()
+            self.assertEqual(ingreso.lote_pos_id, self.origen.pk)
+            self.assertEqual(ingreso.nota_entrega_id, nota.pk)
+            self.assertEqual(ingreso.tasa_cambio_referencia, Decimal('99.99'))
+        self.assertEqual(self.detalle(self.origen)['monto_bs'], '1734.53')
+        self.assertEqual(self.detalle(self.destino)['monto_bs'], '700.00')
+        self.assertEqual(len(self.detalle(self.destino)['traslados']), 2)
+
+    def test_no_crea_lote_hasta_confirmar(self):
+        self.cerrar(self.destino)
+        vista = self.post(destino_id='nuevo').json()['vista']
+        self.assertFalse(VGLotePOS.objects.filter(estado='abierto').exists())
+        self.assertEqual(self.post(vista['version'], destino_id='nuevo').status_code, 200)
+        self.assertEqual(VGLotePOS.objects.get(estado='abierto').monto_bruto_sistema_bs, Decimal('1234.57'))
+
+    def test_saldo_cambiado_o_acreditado_invalida_vista(self):
+        vista = self.post().json()['vista']
+        self.pago('4')
+        self.assertEqual(self.post(vista['version']).status_code, 400)
+        self.acreditar(self.cerrar(self.destino))
+        self.assertEqual(self.post().status_code, 400)
+        self.assertEqual(self.detalle(self.origen)['traslados'], [])
+        self.cobro.refresh_from_db()
+        self.assertEqual(self.cobro.lote_pos_id, self.origen.pk)
+
+    def test_validaciones_y_permisos(self):
+        otro = self.pago(metodo=self.otro_pos).lote_pos
+        self.assertEqual([d['id'] for d in self.detalle(self.origen)['destinos']], [self.destino.pk])
+        for cambios in ({'destino_id': self.origen.pk}, {'destino_id': otro.pk}, {'destino_id': 'nuevo'},
+                        {'tipo': 'ingreso_no_facturado'}, {'registro_id': 0}, {'destino_id': None}):
+            self.assertEqual(self.post(**cambios).status_code, 400)
+        version = self.post().json()['vista']['version']
+        self.client.force_login(self.cajera)
+        self.assertNotIn('traslados', self.detalle(self.origen))
+        self.assertEqual(self.post().status_code, 401)
+        self.assertEqual(self.post(version).status_code, 401)
+        self.client.force_login(self.admin)
+        self.acreditar(self.origen)
+        self.assertEqual(self.post(version).status_code, 400)
+
+    def test_origen_abierto_vacio_se_conserva_y_recibe_nuevos_cobros(self):
+        pago = self.destino.pagos.get()
+        datos = dict(lote_id=self.destino.pk, destino_id=self.origen.pk, registro_id=pago.pk)
+        vista = self.post(**datos).json()['vista']
+        self.assertFalse(vista['anula_origen'])
+        self.assertEqual(self.post(vista['version'], **datos).status_code, 200)
+        self.destino.refresh_from_db()
+        self.assertEqual(self.destino.estado, 'abierto')
+        self.assertEqual(self.destino.monto_bruto_sistema_bs, 0)
+        self.assertEqual(self.pago('1').lote_pos_id, self.destino.pk)
+
+    def test_excluye_destinos_incompatibles_y_cobros_anulados(self):
+        for campo, valor in [('cuenta_bancaria', 'Otra'), ('moneda', 'USD'), ('estado', 'anulado')]:
+            anterior = getattr(self.destino, campo)
+            setattr(self.destino, campo, valor)
+            self.destino.save(update_fields=[campo])
+            self.assertNotIn(self.destino.pk, [d['id'] for d in self.detalle(self.origen)['destinos']])
+            self.assertEqual(self.post().status_code, 400)
+            setattr(self.destino, campo, anterior)
+            self.destino.save(update_fields=[campo])
+        self.cobro.estado = 'anulado'
+        self.cobro.save(update_fields=['estado'])
+        self.assertEqual(self.post().status_code, 400)
+
+    def test_fallo_auditoria_revierte_saldos_y_movimiento(self):
+        version = self.post().json()['vista']['version']
+        with patch('varagrill.lotes_pos.VGTrasladoLotePOS.objects.create', side_effect=RuntimeError):
+            with self.assertRaises(RuntimeError):
+                self.post(version)
+        self.cobro.refresh_from_db()
+        self.assertEqual(self.cobro.lote_pos_id, self.origen.pk)
+        self.assertEqual(self.detalle(self.origen)['monto_bs'], '1234.57')
+        self.assertEqual(self.detalle(self.destino)['monto_bs'], '700.00')
+
+
 class IngresosExtraPOSLoteTests(LotesPOSBase):
     def ingreso_extra(self, tipo='pago_extra', monto='5', metodo=None, nota=None):
         return VGIngresoExtra.objects.create(

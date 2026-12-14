@@ -214,10 +214,10 @@ function LotesPOSPage({ isMobile, onBack }) {
                   </div>
                   <div style={cellActionsStyle}>
                     <button type="button" style={miniButtonStyle} onClick={() => setModal({ modo: 'detalle', lote })}>Ver</button>
-                    {lote.estado === 'abierto' && lote.num_pagos > 0 ? (
+                    {lote.estado === 'abierto' && (lote.num_movimientos ?? lote.num_pagos) > 0 ? (
                       <button type="button" style={miniButtonStyle} disabled={working} onClick={() => cerrarLote(lote)}>Cerrar lote</button>
                     ) : null}
-                    {lote.estado !== 'anulado' && lote.num_pagos > 0 ? (
+                    {lote.estado !== 'anulado' && (lote.num_movimientos ?? lote.num_pagos) > 0 ? (
                       <button type="button" style={miniButtonStyle} disabled={working} onClick={() => imprimirLote(lote)}>Imprimir</button>
                     ) : null}
                     {lote.estado === 'cerrado' ? (
@@ -232,7 +232,7 @@ function LotesPOSPage({ isMobile, onBack }) {
                     {esAdmin && lote.estado === 'acreditado' ? (
                       <button type="button" style={miniDangerStyle} onClick={() => setModal({ modo: 'revertir', lote })}>Revertir</button>
                     ) : null}
-                    {esAdmin && lote.estado === 'abierto' && lote.num_pagos === 0 ? (
+                    {esAdmin && lote.estado === 'abierto' && (lote.num_movimientos ?? lote.num_pagos) === 0 ? (
                       <button type="button" style={miniDangerStyle} onClick={() => setModal({ modo: 'anular', lote })}>Anular</button>
                     ) : null}
                   </div>
@@ -269,11 +269,9 @@ function LoteModal({ modo, lote: loteInicial, onClose, onDone, onPrintLote, onPr
   const [motivo, setMotivo] = useState('');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
-  // Mover un cobro de un lote cerrado (se dieron cuenta de que no va en ese lote).
-  const [moviendo, setMoviendo] = useState(null); // pago elegido
+  const [moviendo, setMoviendo] = useState(null);
   const [ingresoParaAgregar, setIngresoParaAgregar] = useState(null);
   const [metodos, setMetodos] = useState([]);
-  const [destinoMetodoId, setDestinoMetodoId] = useState('');
   const [notasEntrega, setNotasEntrega] = useState([]);
   const [cargandoNotas, setCargandoNotas] = useState(false);
   const [errorNotas, setErrorNotas] = useState('');
@@ -293,29 +291,6 @@ function LoteModal({ modo, lote: loteInicial, onClose, onDone, onPrintLote, onPr
     };
   }, [modo, esAdmin, loteInicial.estado]);
 
-  const moverCobro = async (event) => {
-    event.preventDefault();
-    setError('');
-    if (!motivo.trim()) {
-      setError('El motivo es obligatorio.');
-      return;
-    }
-    setSaving(true);
-    try {
-      const json = await postLotePos({
-        action: 'mover_pago',
-        lote_id: lote.id,
-        pago_id: moviendo.id,
-        metodo_pago_id: destinoMetodoId || null,
-        motivo,
-      });
-      onDone(json.message || 'Cobro movido.');
-    } catch (requestError) {
-      setError(requestError.message);
-    } finally {
-      setSaving(false);
-    }
-  };
 
   const agregarIngresoExtra = async (event) => {
     event.preventDefault();
@@ -381,9 +356,11 @@ function LoteModal({ modo, lote: loteInicial, onClose, onDone, onPrintLote, onPr
     fetch(`/api/admin/lotes-pos/?lote_id=${loteInicial.id}`, { credentials: 'include', cache: 'no-store' })
       .then((response) => response.json())
       .then((json) => {
-        if (!cancelado && json.ok) setLote(json.lote);
+        if (cancelado) return;
+        if (json.ok) setLote(json.lote);
+        else setError(json.message || 'No se pudo cargar el detalle.');
       })
-      .catch(() => {});
+      .catch(() => { if (!cancelado) setError('No se pudo cargar el detalle del lote.'); });
     return () => {
       cancelado = true;
     };
@@ -408,6 +385,19 @@ function LoteModal({ modo, lote: loteInicial, onClose, onDone, onPrintLote, onPr
     }
   };
 
+  const puedeMover = esAdmin && ['abierto', 'cerrado'].includes(lote.estado);
+  const abrirTraslado = (registro) => {
+    setIngresoParaAgregar(null);
+    setError('');
+    setMoviendo(registro);
+  };
+  if (moviendo) {
+    return (
+      <TrasladoModal lote={lote} registro={moviendo} metodos={metodos}
+        onCancel={() => setMoviendo(null)} onDone={onDone} />
+    );
+  }
+
   return (
     <div style={backdropStyle} onClick={saving ? undefined : onClose}>
       <div style={modalCardStyle} onClick={(event) => event.stopPropagation()}>
@@ -422,11 +412,18 @@ function LoteModal({ modo, lote: loteInicial, onClose, onDone, onPrintLote, onPr
         {modo === 'detalle' ? (
           <div style={{ display: 'grid', gap: 10 }}>
             <div style={{ color: 'var(--vg-f-c8bbbb)', fontSize: 12.5 }}>
-              {lote.fecha_cierre ? `Cerrado ${formatFechaHora(lote.fecha_cierre)}${lote.cerrado_por ? ` por ${lote.cerrado_por}` : ''}` : 'Abierto'}
+              {lote.estado === 'anulado' ? 'Anulado' : lote.fecha_cierre ? `Cerrado ${formatFechaHora(lote.fecha_cierre)}${lote.cerrado_por ? ` por ${lote.cerrado_por}` : ''}` : 'Abierto'}
               {lote.estado === 'acreditado' ? ` · Acreditado ${formatFechaHora(lote.fecha_acreditacion)}${lote.acreditado_por ? ` por ${lote.acreditado_por}` : ''}` : ''}
             </div>
-            {lote.notas ? <div style={{ color: 'var(--vg-f-d2c3c3)', fontSize: 12.5, whiteSpace: 'pre-wrap' }}>{lote.notas}</div> : null}
-            {lote.pagos ? (
+            {error && !ingresoParaAgregar && <div style={noticeStyle}>{error}</div>}
+            {lote.notas && (
+              <details style={{ color: 'var(--vg-f-d2c3c3)', fontSize: 12.5, whiteSpace: 'pre-wrap' }}>
+                <summary style={{ cursor: 'pointer' }}>Notas del lote</summary>
+                {lote.notas}
+              </details>
+            )}
+            {lote.traslados?.length > 0 && <HistorialTraslados traslados={lote.traslados} />}
+            {lote.pagos?.length > 0 ? (
               <div style={{ display: 'grid', gap: 4 }}>
                 <div style={sectionLabelStyle}>Cobros del lote</div>
                 {lote.pagos.map((pago) => (
@@ -437,20 +434,12 @@ function LoteModal({ modo, lote: loteInicial, onClose, onDone, onPrintLote, onPr
                     <span>{pago.origen} · {formatFechaHora(pago.fecha_pago)}{pago.referencia ? ` · ${pago.referencia}` : ''}</span>
                     <span>
                       {pago.monto_bs ? <strong>{`Bs ${formatMonto(pago.monto_bs)}`}</strong> : null}{pago.monto_bs ? ' · ' : ''}${formatMonto(pago.monto_usd)}
-                      {esAdmin && lote.estado === 'cerrado' && pago.estado !== 'anulado' ? (
-                        <button
-                          type="button"
-                          style={moverButtonStyle}
-                          onClick={() => {
-                            setMoviendo(pago);
-                            setDestinoMetodoId('');
-                            setMotivo('');
-                            setError('');
-                          }}
-                        >
+                      {puedeMover && pago.estado === 'completado' && (
+                        <button type="button" style={moverButtonStyle} disabled={saving}
+                          onClick={() => abrirTraslado({ ...pago, tipo: 'pago', tipo_label: 'Cobro' })}>
                           Mover
                         </button>
-                      ) : null}
+                      )}
                     </span>
                   </div>
                 ))}
@@ -466,7 +455,12 @@ function LoteModal({ modo, lote: loteInicial, onClose, onDone, onPrintLote, onPr
                       {ingreso.nota_entrega_codigo ? ` · Nota ${ingreso.nota_entrega_codigo}` : ''}
                       {ingreso.descripcion ? ` · ${ingreso.descripcion}` : ''}
                     </span>
-                    <span>{ingreso.monto_bs ? <strong>{`Bs ${formatMonto(ingreso.monto_bs)}`}</strong> : null}{ingreso.monto_bs ? ' · ' : ''}${formatMonto(ingreso.monto_usd)}</span>
+                    <span>
+                      {ingreso.monto_bs && <strong>Bs {formatMonto(ingreso.monto_bs)} · </strong>}${formatMonto(ingreso.monto_usd)}
+                      {puedeMover && (
+                        <button type="button" style={moverButtonStyle} disabled={saving} onClick={() => abrirTraslado(ingreso)}>Mover</button>
+                      )}
+                    </span>
                   </div>
                 ))}
               </div>
@@ -497,32 +491,6 @@ function LoteModal({ modo, lote: loteInicial, onClose, onDone, onPrintLote, onPr
                   </div>
                 ))}
               </div>
-            ) : null}
-            {moviendo ? (
-              <form onSubmit={moverCobro} style={moverFormStyle}>
-                <div style={{ color: 'var(--vg-text-strong)', fontWeight: 700 }}>
-                  Mover el cobro de {moviendo.origen} (${formatMonto(moviendo.monto_usd)}) fuera de {lote.codigo}
-                </div>
-                <label style={fieldStyle}>¿A dónde va?
-                  <select value={destinoMetodoId} onChange={(event) => setDestinoMetodoId(event.target.value)} style={inputStyle} className="admin-dark-select">
-                    <option value="">Al lote abierto actual de {lote.metodo_pago_nombre} (mismo método)</option>
-                    {metodos.filter((metodo) => metodo.id !== lote.metodo_pago_id).map((metodo) => (
-                      <option key={metodo.id} value={metodo.id}>Cambiar la cuenta a {metodo.nombre}</option>
-                    ))}
-                  </select>
-                </label>
-                <label style={fieldStyle}>Motivo (obligatorio, queda anotado)
-                  <input type="text" value={motivo} onChange={(event) => setMotivo(event.target.value)} style={inputStyle} />
-                </label>
-                <div style={mutedStyle}>
-                  El lote cerrado se recalcula sin este cobro para que vuelva a cuadrar con el cierre del punto. No hace falta reabrirlo.
-                </div>
-                {error ? <div style={noticeStyle}>{error}</div> : null}
-                <div style={{ display: 'flex', gap: 10, justifyContent: 'flex-end' }}>
-                  <button type="button" onClick={() => setMoviendo(null)} disabled={saving} style={secondaryButtonStyle}>Cancelar</button>
-                  <button type="submit" disabled={saving} style={primaryButtonStyle}>{saving ? 'Moviendo...' : 'Mover cobro'}</button>
-                </div>
-              </form>
             ) : null}
             {ingresoParaAgregar ? (
               <form onSubmit={agregarIngresoExtra} style={moverFormStyle}>
@@ -575,7 +543,7 @@ function LoteModal({ modo, lote: loteInicial, onClose, onDone, onPrintLote, onPr
               </form>
             ) : null}
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10, flexWrap: 'wrap' }}>
-              {lote.estado !== 'anulado' && lote.num_pagos > 0 ? (
+              {lote.estado !== 'anulado' && (lote.num_movimientos ?? lote.num_pagos) > 0 ? (
                 <>
                   <button type="button" onClick={() => onPrintLote(lote)} style={secondaryButtonStyle}>Imprimir en caja</button>
                   <button type="button" onClick={() => onPrintPc(lote)} style={secondaryButtonStyle}>Imprimir en la PC</button>
@@ -628,10 +596,178 @@ const secondaryButtonStyle = { border: '1px solid rgba(var(--vg-ink), 0.18)', bo
 const primaryButtonStyle = { border: 'none', borderRadius: 999, padding: '10px 18px', background: 'linear-gradient(90deg, #bf1f1f 0%, var(--vg-accent-primary) 100%)', color: '#fff', fontWeight: 700, cursor: 'pointer' };
 const dangerButtonStyle = { border: '1px solid var(--vg-f-ff7e7e-a400)', borderRadius: 999, padding: '10px 18px', background: 'rgba(145,33,33,0.45)', color: 'var(--vg-f-ffd3d3)', fontWeight: 700, cursor: 'pointer' };
 const backButtonStyle = { display: 'inline-flex', alignItems: 'center', gap: 6, width: 'fit-content', border: 'none', borderRadius: 999, padding: '11px 18px', background: 'linear-gradient(90deg, #1d4ed8 0%, #3b82f6 100%)', color: '#fff', fontWeight: 700, cursor: 'pointer', boxShadow: '0 8px 20px rgba(37, 99, 235, 0.35)' };
-const backdropStyle = { position: 'fixed', inset: 0, background: 'rgba(0, 0, 0, 0.65)', display: 'grid', placeItems: 'center', zIndex: 1000, padding: 16, overflowY: 'auto' };
-const modalCardStyle = { width: 'min(640px, 100%)', maxHeight: '92vh', overflowY: 'auto', display: 'grid', gap: 14, padding: 22, borderRadius: 20, border: '1px solid rgba(var(--vg-ink), 0.14)', background: 'var(--vg-s-140b0b)', boxShadow: '0 30px 80px rgba(0, 0, 0, calc(0.6 * var(--vg-shadow-k)))' };
+const backdropStyle = { position: 'fixed', inset: 0, background: 'rgba(0, 0, 0, 0.65)', display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', placeItems: 'center', zIndex: 1000, padding: 16, overflowY: 'auto' };
+const modalCardStyle = { width: 'min(640px, 100%)', maxHeight: '92vh', boxSizing: 'border-box', overflowY: 'auto', display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: 14, padding: 22, borderRadius: 20, border: '1px solid rgba(var(--vg-ink), 0.14)', background: 'var(--vg-s-140b0b)', boxShadow: '0 30px 80px rgba(0, 0, 0, calc(0.6 * var(--vg-shadow-k)))' };
 const moverButtonStyle = { marginLeft: 10, border: '1px solid rgba(var(--vg-ink), 0.18)', borderRadius: 999, padding: '2px 10px', background: 'rgba(var(--vg-ink), 0.05)', color: 'var(--vg-text-strong)', fontWeight: 700, cursor: 'pointer', fontSize: 12 };
 const moverFormStyle = { display: 'grid', gap: 10, padding: 14, borderRadius: 14, border: '1px solid var(--vg-f-ffcf85-a350)', background: 'rgba(255,207,133,0.05)' };
 const modalTitleStyle = { color: 'var(--vg-text-strong)', fontSize: 21, fontWeight: 800 };
+
+function SaldosTraslado({ saldos, origen, destino }) {
+  return (
+    <div style={{ display: 'grid', gap: 10, fontSize: 13 }}>
+      {['origen', 'destino'].map((lado) => (
+        <div key={lado} style={{ display: 'grid', gap: 6 }}>
+          <div style={sectionLabelStyle}>{lado} · {lado === 'origen' ? origen : destino}</div>
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+            {['antes', 'despues'].map((cuando) => (
+              <div key={cuando} style={{ background: 'rgba(var(--vg-ink), 0.05)', padding: 10, borderRadius: 10, overflowWrap: 'anywhere' }}>
+                <span style={mutedStyle}>{cuando === 'antes' ? 'Antes' : 'Después'}</span>
+                <strong style={{ display: 'block', margin: '4px 0' }}>Bs {formatMonto(saldos[lado][cuando].bs)}</strong>
+                <span style={mutedStyle}>${formatMonto(saldos[lado][cuando].usd)}</span>
+              </div>
+            ))}
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function HistorialTraslados({ traslados }) {
+  return (
+    <details style={{ color: 'var(--vg-text-strong)', fontSize: 13, overflowWrap: 'anywhere' }}>
+      <summary style={{ cursor: 'pointer', fontWeight: 700 }}>Historial de traslados ({traslados.length})</summary>
+      {traslados.map((t) => (
+        <details key={t.id} style={{ padding: '10px 0', borderBottom: '1px solid rgba(var(--vg-ink), 0.12)' }}>
+          <summary style={{ cursor: 'pointer' }}>
+            {t.origen} → {t.destino} · {t.tipo_label} #{t.registro_id} · Bs {formatMonto(t.monto_bs)} · ${formatMonto(t.monto_usd)}
+            <span style={mutedStyle}>{formatFechaHora(t.fecha)} · {t.usuario}</span>
+          </summary>
+          <p>{t.motivo}</p>
+          <SaldosTraslado saldos={t.saldos} origen={t.origen} destino={t.destino} />
+        </details>
+      ))}
+    </details>
+  );
+}
+
+function TrasladoModal({ lote, registro, metodos, onCancel, onDone }) {
+  const [cuenta, setCuenta] = useState(false);
+  const [destinoId, setDestinoId] = useState('');
+  const [motivo, setMotivo] = useState('');
+  const [vista, setVista] = useState(null);
+  const [error, setError] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [revision, setRevision] = useState(0);
+  const opciones = cuenta ? metodos.filter((m) => m.id !== lote.metodo_pago_id) : lote.destinos || [];
+  const destino = opciones.find((d) => String(d.id) === destinoId);
+  const montoBs = vista?.monto_bs ?? registro.monto_bs;
+  const etiquetaDestino = (opcion) => {
+    if (cuenta) return opcion.nombre;
+    const actual = opcion === destino ? vista : null;
+    return [
+      opcion.codigo, actual?.estado_destino ?? opcion.estado_label,
+      formatFecha(actual?.fecha_destino ?? opcion.fecha_operacion),
+      'Bs ' + formatMonto(actual?.saldos.destino.antes.bs ?? opcion.monto_bs),
+    ].join(' · ');
+  };
+  const datos = useMemo(() => ({
+    lote_id: lote.id, registro_id: registro.id, tipo: registro.tipo, destino_id: destinoId,
+  }), [lote.id, registro.id, registro.tipo, destinoId]);
+
+  useEffect(() => {
+    if (cuenta || !datos.destino_id) return undefined;
+    let cancelado = false;
+    postLotePos({ action: 'previsualizar_traslado', ...datos })
+      .then((json) => { if (!cancelado) setVista(json.vista); })
+      .catch((e) => { if (!cancelado) setError(e.message); });
+    return () => { cancelado = true; };
+  }, [cuenta, datos, revision]);
+
+  const elegir = (id) => {
+    setVista(null);
+    setError('');
+    setDestinoId(id);
+  };
+  const habilitado = destino && (cuenta || vista) && motivo.trim() && !saving;
+  const confirmar = async (event) => {
+    event.preventDefault();
+    if (!habilitado) return;
+    setSaving(true);
+    setError('');
+    try {
+      const json = await postLotePos(cuenta
+        ? { action: 'mover_pago', lote_id: lote.id, pago_id: registro.id, metodo_pago_id: destinoId, motivo }
+        : { action: 'trasladar_movimiento', ...datos, motivo, version: vista.version });
+      onDone(json.message);
+    } catch (e) {
+      setVista(null);
+      setError(e.message);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div style={backdropStyle} onClick={saving ? undefined : onCancel}>
+      <form role="dialog" aria-modal="true" aria-label="Mover transacción" onSubmit={confirmar}
+        style={{ ...modalCardStyle, color: 'var(--vg-text-strong)', overflowWrap: 'anywhere' }}
+        onClick={(event) => event.stopPropagation()}>
+        <div style={modalTitleStyle}>{cuenta ? 'Cambiar cuenta' : 'Mover a otro lote'}</div>
+        <div style={{ display: 'grid', gap: 5, fontSize: 14 }}>
+          <strong>
+            {registro.tipo_label} #{registro.id} · {montoBs && <>Bs {formatMonto(montoBs)} · </>}
+            ${formatMonto(vista?.monto_usd ?? registro.monto_usd)}
+          </strong>
+          <span>{[registro.origen, registro.nota_entrega_codigo, registro.referencia, registro.descripcion].filter(Boolean).join(' · ')}</span>
+          <span style={mutedStyle}>{lote.codigo} · {lote.metodo_pago_nombre} · {formatFechaHora(registro.fecha_pago || registro.fecha_creacion)}</span>
+        </div>
+        {registro.tipo === 'pago' && lote.estado === 'cerrado' && (
+          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+            {['Mover a otro lote', 'Cambiar cuenta'].map((texto, i) => (
+              <button key={texto} type="button" disabled={saving} aria-pressed={cuenta === Boolean(i)}
+                style={cuenta === Boolean(i) ? miniPrimaryStyle : miniButtonStyle}
+                onClick={() => { setCuenta(Boolean(i)); elegir(''); }}>{texto}</button>
+            ))}
+          </div>
+        )}
+        <label style={{ ...fieldStyle, minWidth: 0 }}>
+          {cuenta ? 'Nueva cuenta' : 'Lote de destino'}
+          <select required autoFocus disabled={saving} value={destinoId} onChange={(event) => elegir(event.target.value)}
+            style={{ ...inputStyle, minWidth: 0 }} className="admin-dark-select">
+            <option value="">Selecciona {cuenta ? 'una cuenta' : 'un lote'}…</option>
+            {opciones.map((d) => (
+              <option key={d.id} value={d.id}>{etiquetaDestino(d)}</option>
+            ))}
+          </select>
+        </label>
+        {cuenta ? (
+          <div style={mutedStyle}>El cobro saldrá de este lote. Si la cuenta es otro punto, irá a su lote abierto. En otras cuentas aumentará el saldo disponible.</div>
+        ) : (
+          <div aria-live="polite" style={{ display: 'grid', gap: 10 }}>
+            {!opciones.length && <div style={mutedStyle}>No hay otro lote abierto o cerrado compatible con este punto, cuenta y moneda.</div>}
+            {destino && !vista && !error && <span style={mutedStyle}>Calculando los saldos…</span>}
+            {destino && vista && (
+              <>
+                <SaldosTraslado saldos={vista.saldos} origen={lote.codigo} destino={destino.id === 'nuevo' ? 'Lote nuevo' : destino.codigo} />
+                {vista.fecha_origen !== vista.fecha_destino && (
+                  <div style={noticeStyle}>El lote de origen es del {formatFecha(vista.fecha_origen)} y el destino del {formatFecha(vista.fecha_destino)}. Cambiarán los saldos históricos por acreditar entre ambas fechas.</div>
+                )}
+                {vista.anula_origen && <div style={noticeStyle}>El lote de origen quedará vacío y se anulará automáticamente.</div>}
+              </>
+            )}
+          </div>
+        )}
+        <label style={fieldStyle}>Motivo obligatorio
+          <input required disabled={saving} value={motivo} onChange={(event) => setMotivo(event.target.value)}
+            style={inputStyle} placeholder="Indica por qué se corrige el movimiento" />
+        </label>
+        {error && <div role="alert" style={noticeStyle}>
+          {error}
+          {!cuenta && <button type="button" style={moverButtonStyle} onClick={() => {
+            setError('');
+            setRevision((v) => v + 1);
+          }}>Actualizar vista previa</button>}
+        </div>}
+        <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'flex-end', gap: 8 }}>
+          <button type="button" onClick={onCancel} disabled={saving} style={secondaryButtonStyle}>Cancelar</button>
+          <button type="submit" disabled={!habilitado} style={{ ...primaryButtonStyle, opacity: habilitado ? 1 : 0.55 }}>
+            {saving ? 'Guardando…' : cuenta ? 'Confirmar cambio de cuenta' : 'Confirmar traslado'}
+          </button>
+        </div>
+      </form>
+    </div>
+  );
+}
 
 export default LotesPOSPage;

@@ -616,6 +616,31 @@ class VGLotePOS(VGAuditoria):
         return f"Lote POS #{self.numero} — {self.metodo_pago} ({self.get_estado_display()})"
 
 
+class VGTrasladoLotePOS(models.Model):
+    """Historial de traslados individuales. Los importes son los del momento del traslado."""
+    origen = models.ForeignKey(VGLotePOS, on_delete=models.PROTECT, related_name="traslados_salientes")
+    destino = models.ForeignKey(VGLotePOS, on_delete=models.PROTECT, related_name="traslados_entrantes")
+    tipo = models.CharField(max_length=12, choices=[
+        ("pago", "Cobro"), ("propina", "Propina"), ("pago_extra", "Pago extra"),
+    ])
+    registro_id = models.PositiveBigIntegerField()
+    monto_usd = models.DecimalField(max_digits=14, decimal_places=6)
+    monto_bs = models.DecimalField(max_digits=18, decimal_places=2)
+    # Saldos de origen y destino en ambas monedas, antes y después, como decimales en texto.
+    saldos = models.JSONField()
+    motivo = models.TextField()
+    usuario = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True)
+    nombre_usuario = models.CharField(max_length=320)
+    fecha = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = "vg_traslados_lote_pos"
+        ordering = ["-fecha", "-pk"]
+        constraints = [
+            models.CheckConstraint(condition=~models.Q(origen=models.F("destino")), name="traslado_lotes_distintos"),
+        ]
+
+
 # ---------------------------------------------------------------------------
 # Datos fiscales y numeración correlativa
 # ---------------------------------------------------------------------------

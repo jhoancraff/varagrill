@@ -63,9 +63,17 @@ function escapeHtml(value) {
 // que imprime el punto fisico cuando la impresora termica no esta disponible.
 // `lote` debe traer `pagos` (detalle del lote).
 export function imprimirLoteEnNavegador(lote) {
-  const vigentes = (lote.pagos || []).filter((pago) => pago.estado !== 'anulado');
-  const totalBs = vigentes.reduce((acc, pago) => acc + Number(pago.monto_bs || 0), 0);
-  const totalUsd = vigentes.reduce((acc, pago) => acc + Number(pago.monto_usd || 0), 0);
+  const vigentes = [
+    ...(lote.pagos || []).filter((pago) => pago.estado === 'completado'),
+    ...(lote.ingresos_extra || []).map((ingreso) => ({
+      ...ingreso,
+      fecha_pago: ingreso.fecha_creacion,
+      origen: [ingreso.tipo_label, ingreso.nota_entrega_codigo].filter(Boolean).join(' · '),
+      referencia: ingreso.descripcion,
+    })),
+  ].sort((a, b) => new Date(a.fecha_pago) - new Date(b.fecha_pago));
+  const totalBs = lote.monto_bs ?? vigentes.reduce((acc, pago) => acc + Number(pago.monto_bs || 0), 0);
+  const totalUsd = lote.monto_usd ?? vigentes.reduce((acc, pago) => acc + Number(pago.monto_usd || 0), 0);
   const filas = vigentes.map((pago, index) => `
     <tr>
       <td>${index + 1}</td>
@@ -95,9 +103,9 @@ export function imprimirLoteEnNavegador(lote) {
       Compara este detalle con el cierre de lote impreso por el punto.
     </div>
     <table>
-      <thead><tr><th>#</th><th>Hora</th><th>Nota de entrega</th><th>Cliente</th><th>Referencia</th><th class="num">Monto Bs</th><th class="num">Monto $</th></tr></thead>
+      <thead><tr><th>#</th><th>Hora</th><th>Movimiento</th><th>Cliente</th><th>Referencia</th><th class="num">Monto Bs</th><th class="num">Monto $</th></tr></thead>
       <tbody>${filas}</tbody>
-      <tfoot><tr><td colspan="5">Total (${vigentes.length} cobro(s))</td><td class="num">Bs ${escapeHtml(formatMonto(totalBs))}</td><td class="num">$${escapeHtml(formatMonto(totalUsd))}</td></tr></tfoot>
+      <tfoot><tr><td colspan="5">Total (${vigentes.length} movimientos)</td><td class="num">Bs ${escapeHtml(formatMonto(totalBs))}</td><td class="num">$${escapeHtml(formatMonto(totalUsd))}</td></tr></tfoot>
     </table>
     <div class="nota">Documento sin efecto fiscal.</div>
     <script>window.onload = function () { window.print(); };<\/script>

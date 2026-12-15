@@ -10,6 +10,7 @@ en la misma LAN que el servidor, así que basta con abrir un socket a su IP fija
 mandarle los bytes ESC/POS — el mismo mecanismo que `printf ... | nc <ip> 9100`.
 """
 import socket
+import textwrap
 import time
 import logging
 
@@ -110,9 +111,21 @@ def _detalle_nombre(detalle):
     return nombre or 'Plato eliminado'
 
 
+def _cantidad_comanda(detalle):
+    return _cantidad_label(detalle).replace(' g', 'g')
+
+
+def _fila_comanda(nombre, cantidad):
+    """Reserva la columna derecha aunque el nombre ocupe varias líneas."""
+    ancho = max(1, LINE_WIDTH - len(cantidad) - 1)
+    lineas = textwrap.wrap(nombre, width=ancho) or ['']
+    lineas[0] = f'{lineas[0]:<{ancho}} {cantidad}'
+    return _text('\n'.join(lineas)) + FEED
+
+
 def _render_detalle_principal(detalle, cantidad_override=None):
     """
-    Línea principal de un detalle (cantidad/peso + nombre + notas + adicionales +
+    Línea principal de un detalle (nombre + cantidad/peso + notas + adicionales +
     opciones de grupos CURADOS). Las opciones de grupos DINÁMICOS (categoria_opciones,
     ej. un acompañante elegido de Guarniciones) quedan afuera a propósito: esas se
     imprimen aparte, en la comanda de la categoría de ESE acompañante, ver
@@ -120,12 +133,12 @@ def _render_detalle_principal(detalle, cantidad_override=None):
 
     `cantidad_override`, si viene, reemplaza la cantidad/peso propios de ESTE detalle por
     un conteo consolidado (ver _consolidar_items) — usado cuando el mismo ítem suelto se
-    repite varias veces en el pedido y se quiere imprimir una sola línea "Nx nombre" en
+    repite varias veces en el pedido y se quiere imprimir una sola línea "nombre Nx" en
     vez de una línea por repetición.
     """
     out = bytearray()
-    etiqueta = f'{cantidad_override}x' if cantidad_override is not None else _cantidad_label(detalle)
-    out += _text(f'{etiqueta} {_detalle_nombre(detalle)}') + FEED
+    etiqueta = f'{cantidad_override}x' if cantidad_override is not None else _cantidad_comanda(detalle)
+    out += _fila_comanda(_detalle_nombre(detalle), etiqueta)
     if detalle.notas:
         out += _text(f'  * {detalle.notas}') + FEED
     for opcion in detalle.opciones.all():
@@ -137,7 +150,7 @@ def _render_detalle_principal(detalle, cantidad_override=None):
     for adicional in detalle.adicionales.all():
         preparacion = getattr(adicional, 'preparacion', None)
         nombre_adicional = getattr(preparacion, 'nombre', None) or 'Adicional eliminado'
-        out += _text(f'  + {adicional.cantidad}x {nombre_adicional}') + FEED
+        out += _fila_comanda(f'  + {nombre_adicional}', f'{adicional.cantidad}x')
     return bytes(out)
 
 
@@ -146,12 +159,9 @@ def _render_acompanante(opcion, cantidad=1):
     imprime en su propia comanda en vez de pegado a la línea principal del plato.
     `cantidad` > 1 cuando el mismo acompañante se consolidó porque varios platos armados
     del mismo pedido eligieron la misma guarnición (ver _consolidar_items) — ej. 4 platos
-    con "Yuca al vapor" de acompañante imprimen una sola línea "4x Yuca al vapor" en vez
+    con "Yuca al vapor" de acompañante imprimen una sola línea "Yuca al vapor 4x" en vez
     de repetirse dentro de cada bloque "PLATO N"."""
-    out = bytearray()
-    prefijo = f'{cantidad}x ' if cantidad != 1 else ''
-    out += _text(f'{prefijo}{opcion.producto.nombre}') + FEED
-    return bytes(out)
+    return _fila_comanda(opcion.producto.nombre, f'{cantidad}x')
 
 
 def _collect_print_items(detalles):
@@ -235,7 +245,7 @@ def _split_items_para_ticket(items):
     la guarnición, porque la carne se fue a la impresora de Parrilla) — ese ítem suelto en
     este ticket entra al grupo consolidable igual que cualquier guarnición pedida aparte,
     así 1, 2, 3 o 4 platos que eligieron la misma guarnición terminan en una sola línea
-    "Nx nombre" en vez de un "PLATO N" por cada uno.
+    "nombre Nx" en vez de un "PLATO N" por cada uno.
 
     Los platos prioritarios siempre se ordenan antes que el resto (y entre ellos, por
     grupo_id) para que impriman primero en el ticket sin importar en qué orden el mesero
@@ -286,7 +296,7 @@ def _cantidad_item(item):
 def _consolidar_grupos(items):
     """
     Agrupa ítems consolidables idénticos (mismo producto y misma personalización) y los
-    combina en una sola línea "Nx nombre" — así si el mismo pedido pide 1, 2, 3 o 4
+    combina en una sola línea "nombre Nx" — así si el mismo pedido pide 1, 2, 3 o 4
     guarniciones del mismo tipo, sea como plato suelto o como acompañante de platos
     armados distintos, la comanda de esa estación imprime un solo renglón consolidado en
     vez de repetirlo una vez por cada aparición. Si solo hay una fila para ese producto,
@@ -373,7 +383,7 @@ def _build_ticket_texto_bytes(pedido, categorias, items):
     # armados de los que este ticket solo recibió una línea) se consolida (ver
     # _consolidar_items): si el mismo producto se repite varias veces en el pedido — sea
     # la guarnición de 4 platos distintos o 4 yucas pedidas sueltas — se imprime una sola
-    # línea "Nx nombre" en vez de repetirla.
+    # línea "nombre Nx" en vez de repetirla.
     platos, consolidables = _split_items_para_ticket(items)
     renders_consolidados = _consolidar_items(consolidables)
 
@@ -406,10 +416,10 @@ def _build_ticket_texto_bytes(pedido, categorias, items):
 
 def _render_linea_reducida(detalle):
     """Línea mínima de un detalle para la impresora SECUNDARIA de su categoría (ej.
-    Parrilla): cantidad/peso + nombre + nota — sin guarniciones (VGDetallePedidoOpcion)
+    Parrilla): nombre + cantidad/peso + nota — sin guarniciones (VGDetallePedidoOpcion)
     ni adicionales, que no le competen a quien solo cocina el corte."""
     out = bytearray()
-    out += _text(f'{_cantidad_label(detalle)} {detalle.producto.nombre}') + FEED
+    out += _fila_comanda(detalle.producto.nombre, _cantidad_comanda(detalle))
     if detalle.notas:
         out += _text(f'  * {detalle.notas}') + FEED
     return bytes(out)
@@ -498,9 +508,12 @@ def _linea_comanda(item, cantidad=None):
     adicionales = []
     for adicional in detalle.adicionales.all():
         preparacion = getattr(adicional, 'preparacion', None)
-        adicionales.append(f"{adicional.cantidad}x {getattr(preparacion, 'nombre', None) or 'Adicional eliminado'}")
+        adicionales.append({
+            'cantidad': f'{adicional.cantidad}x',
+            'nombre': getattr(preparacion, 'nombre', None) or 'Adicional eliminado',
+        })
     return {
-        'cantidad': f'{cantidad}x' if cantidad is not None else _cantidad_label(detalle),
+        'cantidad': f'{cantidad}x' if cantidad is not None else _cantidad_comanda(detalle),
         'nombre': _detalle_nombre(detalle),
         'nota': detalle.notas or '',
         'opciones': opciones,
@@ -577,7 +590,7 @@ def _build_ticket_secundario_bytes(pedido, categoria, detalles):
             bloques = []
             for detalle in detalles:
                 linea = {
-                    'cantidad': _cantidad_label(detalle), 'nombre': detalle.producto.nombre,
+                    'cantidad': _cantidad_comanda(detalle), 'nombre': detalle.producto.nombre,
                     'nota': detalle.notas or '', 'opciones': [], 'adicionales': [],
                 }
                 bloques.append({

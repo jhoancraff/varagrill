@@ -110,7 +110,7 @@ class BloquesDeLaComandaTests(ComandaBase):
         self.detalle(pedido, self.punta, peso_gramos='350')
         items, _ = self.items(pedido)
         linea = _bloques_comanda(items)[0]['lineas'][0]
-        self.assertEqual((linea['cantidad'], linea['nombre']), ('350 g', 'Punta trasera'))
+        self.assertEqual((linea['cantidad'], linea['nombre']), ('350g', 'Punta trasera'))
 
     def test_la_nota_del_item_y_las_opciones_curadas_van_en_su_linea(self):
         from varagrill.models import VGPreparacion
@@ -148,7 +148,7 @@ class DibujoDeLaComandaTests(TestCase):
         'cliente': 'Ana Pérez', 'mesero': 'carlos', 'nota_pedido': 'Entregar frío, para llevar',
         'bloques': [
             {'plato': 'PLATO 1 - ENTRADA', 'lineas': [{'cantidad': '2x', 'nombre': 'Tequeños', 'nota': 'SIN PICANTE', 'opciones': [], 'adicionales': []}]},
-            {'plato': None, 'lineas': [{'cantidad': '350 g', 'nombre': 'Punta trasera', 'nota': '', 'opciones': ['Término: medio'], 'adicionales': ['1x Queso extra']}]},
+            {'plato': None, 'lineas': [{'cantidad': '350g', 'nombre': 'Punta trasera', 'nota': '', 'opciones': ['Término: medio'], 'adicionales': [{'cantidad': '1x', 'nombre': 'Queso extra'}]}]},
         ],
     }
 
@@ -174,7 +174,7 @@ class DibujoDeLaComandaTests(TestCase):
         datos = dict(self.DATOS, estacion='ESPECIALIDAD DE LA CASA / GUARNICIONES / ENTRADAS')
         datos['bloques'] = [{'plato': None, 'lineas': [
             {'cantidad': f'{n}x', 'nombre': 'Hamburguesa doble con queso, tocineta y salsa de la casa ñandú ' * 2, 'nota': 'sin cebolla ni picante ' * 6,
-             'opciones': ['Término: tres cuartos'], 'adicionales': ['2x Tocineta extra']} for n in range(1, 25)
+             'opciones': ['Término: tres cuartos'], 'adicionales': [{'cantidad': '2x', 'nombre': 'Tocineta extra'}]} for n in range(1, 25)
         ]}]
         imagen = dibujar_comanda(datos)
         self.assertEqual(imagen.width, 576)
@@ -226,6 +226,8 @@ class ComandaEnBytesTests(ComandaBase):
         self.assertNotIn(RASTER, secundario)
         self.assertIn(b'\x1bM\x01', secundario)
         self.assertIn(b'Mesero: carlos', secundario)
+        for copia in (ticket, secundario):
+            self.assertIn('Tequeños'.ljust(30).encode('cp1252') + b'1x', copia)
 
     @override_settings(COMANDA_ANCHO_PUNTOS=384)
     def test_el_ancho_del_papel_es_configurable(self):

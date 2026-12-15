@@ -26,6 +26,8 @@ ALIGN_LEFT = ESC + b'a' + b'\x00'
 DOUBLE_SIZE = GS + b'!' + b'\x11'
 DOUBLE_HEIGHT = GS + b'!' + b'\x01'
 NORMAL_SIZE = GS + b'!' + b'\x00'
+# En modo texto la fuente B es la variante compacta disponible según el modelo.
+FUENTE_COMPACTA = ESC + b'M\x01'
 CUT = GS + b'V' + b'\x00'
 FEED = b'\n'
 # Dos intentos distintos de hacer sonar el pitido de la impresora, mandados juntos: en
@@ -343,6 +345,7 @@ def _build_ticket_texto_bytes(pedido, categorias, items):
     # terminar de imprimir todo el ticket.
     out += CASH_DRAWER_KICK
     out += BUZZER_ALT
+    out += FUENTE_COMPACTA
     out += ALIGN_CENTER
     out += BOLD_ON
     out += _text('VARAGRILL') + FEED
@@ -431,6 +434,7 @@ def _build_ticket_secundario_texto_bytes(pedido, categoria, detalles):
     out += ESC_POS_WCP1252
     out += CASH_DRAWER_KICK
     out += BUZZER_ALT
+    out += FUENTE_COMPACTA
     out += ALIGN_CENTER
     out += BOLD_ON
     out += _text('VARAGRILL') + FEED

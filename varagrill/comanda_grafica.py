@@ -16,6 +16,7 @@ Los tama√±os se afinaron para papel de 80 mm (576 puntos) y escalan en proporci√
 from .ticket_grafico import _fuente
 
 ANCHO_DE_DISENO = 576
+ESCALA_LETRA = 0.75
 MARGEN = 10
 
 
@@ -42,7 +43,7 @@ def dibujar_comanda(datos, ancho=ANCHO_DE_DISENO):
     margen = max(round(MARGEN * esc), 4)
 
     def f(tamano, negrita=True):
-        return _fuente(max(round(tamano * esc), 8), negrita)
+        return _fuente(max(round(tamano * esc * ESCALA_LETRA), 8), negrita)
 
     franjas = []
 

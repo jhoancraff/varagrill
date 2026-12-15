@@ -152,6 +152,16 @@ class DibujoDeLaComandaTests(TestCase):
         ],
     }
 
+    def test_las_fuentes_se_reducen_un_cuarto_en_ambos_anchos(self):
+        from varagrill.comanda_grafica import _fuente
+
+        for ancho in (576, 384):
+            with self.subTest(ancho=ancho), patch('varagrill.comanda_grafica._fuente', wraps=_fuente) as fuente:
+                dibujar_comanda(self.DATOS, ancho=ancho)
+                tamanos = {llamada.args[0] for llamada in fuente.call_args_list}
+                originales = (46, 58, 28, 26, 40, 34, 24)
+                self.assertEqual(tamanos, {round(t * ancho / 576 * 0.75) for t in originales})
+
     def test_la_imagen_tiene_el_ancho_pedido_y_el_rotulo_negro_arriba(self):
         for ancho in (576, 384):
             imagen = dibujar_comanda(self.DATOS, ancho=ancho)
@@ -202,6 +212,7 @@ class ComandaEnBytesTests(ComandaBase):
         pedido, items, _ = self.armar()
         ticket = _build_ticket_bytes(pedido, [self.cocina], items)
         self.assertNotIn(RASTER, ticket)
+        self.assertIn(b'\x1bM\x01', ticket)
         for texto in (b'VARAGRILL', b'COCINA CG', b'Mesero: carlos', 'Tequeños'.encode('cp1252'), b'* sin picante'):
             self.assertIn(texto, ticket)
 
@@ -213,6 +224,7 @@ class ComandaEnBytesTests(ComandaBase):
         self.assertNotIn(RASTER, ticket)
         self.assertIn(b'Mesero: carlos', ticket)
         self.assertNotIn(RASTER, secundario)
+        self.assertIn(b'\x1bM\x01', secundario)
         self.assertIn(b'Mesero: carlos', secundario)
 
     @override_settings(COMANDA_ANCHO_PUNTOS=384)

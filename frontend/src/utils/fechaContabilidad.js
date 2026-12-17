@@ -1,3 +1,14 @@
+// Los detalles que se abren desde el cuadre comparten su selección. Mantener
+// separada la del acceso rápido hasta regresar a Inicio o cambiar de módulo.
+function claveCuadre(clave) {
+  const pila = JSON.parse(sessionStorage.getItem('varagrill:viewStack') || '[]');
+  const i = pila.findLastIndex(v => ['contabilidad-cuadre-caja', 'contabilidad-cuadre-caja-rango'].includes(v));
+  if (i > 0 && pila[i - 1] === 'home' && pila.slice(i).every(v => v.startsWith('contabilidad-'))) {
+    return pila[i] + ':inicio:' + clave;
+  }
+  return clave;
+}
+
 // Fecha compartida entre el cuadre de caja diario y sus 4 reportes de
 // detalle (ventas del dia, cuentas por cobrar, cuentas cobradas, propinas):
 // al entrar a un detalle desde el cuadre se debe usar la misma fecha que
@@ -8,7 +19,7 @@ const KEY = 'contabilidad_fecha_seleccionada';
 
 export function getFechaSeleccionada(fallback) {
   try {
-    return sessionStorage.getItem(KEY) || fallback;
+    return sessionStorage.getItem(claveCuadre(KEY)) || fallback;
   } catch {
     return fallback;
   }
@@ -16,7 +27,7 @@ export function getFechaSeleccionada(fallback) {
 
 export function setFechaSeleccionada(fecha) {
   try {
-    sessionStorage.setItem(KEY, fecha);
+    sessionStorage.setItem(claveCuadre(KEY), fecha);
   } catch {
     // sessionStorage no disponible (modo privado, etc.) — la fecha
     // simplemente no persiste entre pantallas, sin romper nada.
@@ -25,7 +36,7 @@ export function setFechaSeleccionada(fecha) {
 
 export function limpiarFechaSeleccionada() {
   try {
-    sessionStorage.removeItem(KEY);
+    sessionStorage.removeItem(claveCuadre(KEY));
   } catch {
     // ver comentario en setFechaSeleccionada.
   }
@@ -40,7 +51,7 @@ const RANGO_KEY = 'contabilidad_rango_seleccionado';
 
 export function getRangoSeleccionado() {
   try {
-    const raw = sessionStorage.getItem(RANGO_KEY);
+    const raw = sessionStorage.getItem(claveCuadre(RANGO_KEY));
     if (!raw) return null;
     const parsed = JSON.parse(raw);
     if (parsed && parsed.desde && parsed.hasta) {
@@ -54,7 +65,7 @@ export function getRangoSeleccionado() {
 
 export function setRangoSeleccionado(desde, hasta) {
   try {
-    sessionStorage.setItem(RANGO_KEY, JSON.stringify({ desde, hasta }));
+    sessionStorage.setItem(claveCuadre(RANGO_KEY), JSON.stringify({ desde, hasta }));
   } catch {
     // ver comentario en setFechaSeleccionada.
   }
@@ -62,7 +73,7 @@ export function setRangoSeleccionado(desde, hasta) {
 
 export function limpiarRangoSeleccionado() {
   try {
-    sessionStorage.removeItem(RANGO_KEY);
+    sessionStorage.removeItem(claveCuadre(RANGO_KEY));
   } catch {
     // ver comentario en setFechaSeleccionada.
   }

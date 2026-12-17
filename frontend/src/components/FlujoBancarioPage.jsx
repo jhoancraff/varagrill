@@ -68,12 +68,12 @@ function formatMontoDia(usd, bs) {
   return Number(usd) > 0 ? `$${formatMonto(usd)}` : '—';
 }
 
-function FlujoBancarioPage({ isMobile, onBack, onNavigate, detalle }) {
+function FlujoBancarioPage({ desdeInicio, mesInicial, isMobile, onBack, onNavigate, detalle }) {
   // Ambas vistas comparten la instancia y los filtros. La ruta también permite restaurar el detalle.
   const paramsDetalle = new URLSearchParams(detalle);
   const fecha = paramsDetalle.get('fecha');
   const tipo = paramsDetalle.get('tipo');
-  const [mesIso, setMesIso] = useState(() => fecha?.slice(0, 7) || mesActualIso());
+  const [mesIso, setMesIso] = useState(() => fecha?.slice(0, 7) || mesInicial || mesActualIso());
   const [bancoClave, setBancoClave] = useState(() => paramsDetalle.get('banco') || '');
   const [bancos, setBancos] = useState([]);
   const [data, setData] = useState(null);
@@ -235,7 +235,7 @@ function FlujoBancarioPage({ isMobile, onBack, onNavigate, detalle }) {
   return (
     <section style={containerStyle(isMobile)}>
       <button type="button" onClick={onBack} style={backButtonStyle}>
-        ← Volver a Contabilidad
+        ← {desdeInicio ? 'Volver a Inicio' : 'Volver a Contabilidad'}
       </button>
 
       <div>

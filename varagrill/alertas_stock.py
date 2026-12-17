@@ -40,14 +40,18 @@ def hora_inicio():
     return min(max(hora, 0), 23)
 
 
-def ingredientes_en_minimo():
+def consulta_en_minimo():
     """Ingredientes con stock minimo definido (> 0) cuyo stock actual esta en ese minimo o por debajo."""
-    return list(
+    return (
         VGIngrediente.objects.exclude(id__in=HIDDEN_INGREDIENT_IDS)
         .filter(stock_minimo__gt=0, stock_actual__lte=F('stock_minimo'))
         .order_by('nombre')
         .values('id', 'nombre', 'unidad_medida', 'stock_actual', 'stock_minimo', 'categoria__nombre')
     )
+
+
+def ingredientes_en_minimo():
+    return list(consulta_en_minimo())
 
 
 def _cantidad(valor, unidad):

@@ -23,6 +23,7 @@ from django.http import Http404
 from django.urls import path, re_path
 from django.views.static import serve
 
+from varagrill.dashboard import dashboard_view
 from varagrill.api_views import (
     LoginView,
     LogoutView,
@@ -249,6 +250,7 @@ urlpatterns = [
     path('api/admin/categorias/', admin_categorias_view, name='admin-categorias'),
     path('api/admin/categorias-inventario/', admin_categorias_inventario_view, name='admin-categorias-inventario'),
     path('api/admin/merma-ingredientes/', admin_merma_ingredientes_view, name='admin-merma-ingredientes'),
+    path('api/admin/dashboard/', dashboard_view, name='admin-dashboard'),
     path('api/admin/stock-minimo/', admin_stock_minimo_view, name='admin-stock-minimo'),
     path('api/admin/impresora-caja/', admin_impresora_caja_view, name='admin-impresora-caja'),
     path('api/admin/recetas/', admin_recipes_view, name='admin-recipes'),

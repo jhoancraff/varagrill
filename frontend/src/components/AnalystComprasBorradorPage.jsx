@@ -20,7 +20,7 @@ function toNumeroOrNull(value) {
   return Number.isFinite(numero) ? numero : null;
 }
 
-function AnalystComprasBorradorPage({ isMobile, onBack }) {
+function AnalystComprasBorradorPage({ desdeInicio, isMobile, onBack }) {
   const [inventory, setInventory] = useState([]);
   const [borrador, setBorrador] = useState({ id: null, detalles: [], total: '0' });
   const [loading, setLoading] = useState(true);
@@ -295,7 +295,7 @@ function AnalystComprasBorradorPage({ isMobile, onBack }) {
   return (
     <section style={containerStyle(isMobile)}>
       <button type="button" onClick={() => guard(onBack)} style={backButtonStyle}>
-        ← Volver
+        ← {desdeInicio ? 'Volver a Inicio' : 'Volver'}
       </button>
 
       <div>

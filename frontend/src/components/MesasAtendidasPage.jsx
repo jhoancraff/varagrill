@@ -18,7 +18,7 @@ function estadoLabel(estado) {
   return ESTADO_LABELS[estado] || estado;
 }
 
-function MesasAtendidasPage({ isMobile, onBack, onAddRoundToTable, onNuevoPedido, onEditOrder, autoAbrir, onAutoAbrirConsumido, mesasCatalogo = [], canGestionarItems = false, sidebarOffset = '0px' }) {
+function MesasAtendidasPage({ desdeInicio, isMobile, onBack, onAddRoundToTable, onNuevoPedido, onEditOrder, autoAbrir, onAutoAbrirConsumido, mesasCatalogo = [], canGestionarItems = false, sidebarOffset = '0px' }) {
   const tasaCambio = useExchangeRate();
   const [mesas, setMesas] = useState([]);
   const [todasLasMesas, setTodasLasMesas] = useState(false);
@@ -392,7 +392,7 @@ function MesasAtendidasPage({ isMobile, onBack, onAddRoundToTable, onNuevoPedido
               </div>
             </div>
             <button type="button" onClick={handleCloseMesa} style={backButtonStyle(isMobile)}>
-              Volver
+              Volver a mesas
             </button>
           </div>
 
@@ -640,7 +640,7 @@ function MesasAtendidasPage({ isMobile, onBack, onAddRoundToTable, onNuevoPedido
             Actualizar
           </button>
           <button type="button" onClick={onBack} style={backButtonStyle(isMobile)}>
-            Volver
+            {desdeInicio ? 'Volver a Inicio' : 'Volver'}
           </button>
         </div>
       </div>

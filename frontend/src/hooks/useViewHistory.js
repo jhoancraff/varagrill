@@ -128,6 +128,7 @@ export default function useViewHistory(rootView) {
     // como raíz) para que el gesto físico de Atrás siga funcionando capa por
     // capa justo después de un F5.
     const stack = stackRef.current;
+    if (window.history.state?.__appView === stack.at(-1)) return;
     window.history.replaceState({ __appView: stack[0] }, '');
     for (let i = 1; i < stack.length; i += 1) {
       window.history.pushState({ __appView: stack[i] }, '');
@@ -137,6 +138,7 @@ export default function useViewHistory(rootView) {
 
   const goToView = useCallback((view) => {
     runWithActiveGuard(() => {
+      if (stackRef.current.at(-1) === view) return;
       stackRef.current.push(view);
       persistStack(stackRef.current);
       if (consumeNavigationDrawer()) {
@@ -212,6 +214,7 @@ export default function useViewHistory(rootView) {
       }
 
       const targetView = event.state?.__appView;
+      if (targetView === activeViewAtEventRef.current) return; // Atrás solo cerró una capa.
       if (!targetView) {
         // Salimos de todo lo que esta app empujó (o el estado no es
         // nuestro) — comportamiento nativo del navegador, tal como se pidió.
@@ -241,5 +244,5 @@ export default function useViewHistory(rootView) {
     return () => window.removeEventListener('popstate', handlePopState);
   }, []);
 
-  return { activeView, goToView, goBackView, replaceView };
+  return { activeView, previousView: stackRef.current.at(-2), goToView, goBackView, replaceView };
 }

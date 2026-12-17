@@ -26,9 +26,9 @@ function formatMonto(value) {
   return number.toLocaleString('es-VE', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 }
 
-function ReporteCuadreCajaRangoPage({ isMobile, onBack, onNavigate }) {
-  const [desde, setDesde] = useState(startOfWeekIso());
-  const [hasta, setHasta] = useState(todayIso());
+function ReporteCuadreCajaRangoPage({ desdeInicio, rangoInicial, isMobile, onBack, onNavigate }) {
+  const [desde, setDesde] = useState(rangoInicial?.desde || startOfWeekIso());
+  const [hasta, setHasta] = useState(rangoInicial?.hasta || todayIso());
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -78,7 +78,7 @@ function ReporteCuadreCajaRangoPage({ isMobile, onBack, onNavigate }) {
     <section style={containerStyle(isMobile)}>
       <div className="no-print" style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: 12 }}>
         <button type="button" onClick={onBack} style={backButtonStyle}>
-          ← Volver a Contabilidad
+          ← {desdeInicio ? 'Volver a Inicio' : 'Volver a Contabilidad'}
         </button>
         <button type="button" onClick={() => window.print()} style={printButtonStyle}>
           Imprimir / Guardar PDF

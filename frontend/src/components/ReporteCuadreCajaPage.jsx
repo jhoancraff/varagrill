@@ -15,8 +15,8 @@ function formatMonto(value) {
   return number.toLocaleString('es-VE', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 }
 
-function ReporteCuadreCajaPage({ isMobile, onBack, onNavigate, backLabel = '← Volver a Contabilidad' }) {
-  const [fecha, setFecha] = useState(() => getFechaSeleccionada(todayIso()));
+function ReporteCuadreCajaPage({ fechaInicial, isMobile, onBack, onNavigate, backLabel = '← Volver a Contabilidad' }) {
+  const [fecha, setFecha] = useState(() => fechaInicial || getFechaSeleccionada(todayIso()));
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [message, setMessage] = useState('');

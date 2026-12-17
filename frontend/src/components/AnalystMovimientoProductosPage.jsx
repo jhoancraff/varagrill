@@ -29,12 +29,12 @@ function formatCantidadFila(fila) {
   return `${fila.cantidad} u.`;
 }
 
-function AnalystMovimientoProductosPage({ isMobile, onBack }) {
+function AnalystMovimientoProductosPage({ desdeInicio, rangoInicial, isMobile, onBack }) {
   // Por defecto se ve solo el día de hoy — el analista elige el rango si
   // quiere ver más (antes arrancaba en "este mes", lo que hacía el reporte
   // detallado enorme por default).
-  const [desde, setDesde] = useState(todayIso());
-  const [hasta, setHasta] = useState(todayIso());
+  const [desde, setDesde] = useState(rangoInicial?.desde || todayIso());
+  const [hasta, setHasta] = useState(rangoInicial?.hasta || todayIso());
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -126,7 +126,7 @@ function AnalystMovimientoProductosPage({ isMobile, onBack }) {
     <section style={containerStyle(isMobile)}>
       <div className="no-print" style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: 12 }}>
         <button type="button" onClick={onBack} style={backButtonStyle}>
-          ← Volver a Contabilidad
+          ← {desdeInicio ? 'Volver a Inicio' : 'Volver a Contabilidad'}
         </button>
         <button type="button" onClick={() => window.print()} style={printButtonStyle}>
           Imprimir / Guardar PDF

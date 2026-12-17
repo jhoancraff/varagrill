@@ -171,6 +171,20 @@ class DibujoDeLaComandaTests(TestCase):
                 dibujar_comanda(self.DATOS, ancho=ancho)
             self.assertEqual(dibujar.call_args_list[0].args[1], 'MESA 7')
 
+    def test_producto_y_cantidad_tienen_margenes_equilibrados(self):
+        from PIL import ImageChops
+
+        for ancho in (576, 384):
+            datos = dict(self.DATOS, nota_pedido='', bloques=[
+                {'lineas': [{'nombre': 'Carne en vara', 'cantidad': '250g'}]},
+            ])
+            vacio = dibujar_comanda(dict(datos, bloques=[]), ancho)
+            imagen = dibujar_comanda(datos, ancho)
+            fila = imagen.crop((0, vacio.height - round(36 * ancho / 576), ancho, imagen.height))
+            izquierda, _, derecha, _ = ImageChops.invert(fila).getbbox()
+            self.assertGreater(izquierda, ancho * 0.09)
+            self.assertAlmostEqual(izquierda, ancho - derecha, delta=4)
+
     def test_textos_largos_y_caracteres_especiales_no_rompen(self):
         datos = dict(self.DATOS)
         datos['bloques'] = [{'plato': None, 'lineas': [

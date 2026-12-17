@@ -68,7 +68,8 @@ def dibujar_comanda(datos, ancho=ANCHO_DE_DISENO):
         franjas.append(Image.new('L', (ancho, max(round(alto * esc), 1)), 255))
 
     def texto(contenido, fuente, alineacion='izq', sangria=0, interlineado=6):
-        lineas = envolver(contenido, fuente, ancho - 2 * margen - sangria)
+        margen_derecho = sangria_pedido if sangria else 0
+        lineas = envolver(contenido, fuente, ancho - 2 * margen - sangria - margen_derecho)
         alto_linea = fuente.size + round(interlineado * esc)
         franja = Image.new('L', (ancho, alto_linea * len(lineas) + 4), 255)
         dibujo = ImageDraw.Draw(franja)
@@ -108,8 +109,8 @@ def dibujar_comanda(datos, ancho=ANCHO_DE_DISENO):
 
     def linea_producto(cantidad, nombre, adicional=False):
         f_cantidad, f_nombre = (f(26), f(26)) if adicional else (f(40), f(34))
-        inicio = margen + (sangria if adicional else 0)
-        derecha = ancho - margen - f_cantidad.getlength(str(cantidad))
+        inicio = margen + (sangria if adicional else sangria_pedido)
+        derecha = ancho - margen - sangria_pedido - f_cantidad.getlength(str(cantidad))
         lineas = envolver(nombre, f_nombre, derecha - inicio - 14 * esc)
         alto_linea = f_nombre.size + round(6 * esc)
         franja = Image.new('L', (ancho, max(alto_linea * len(lineas), f_cantidad.size + round(6 * esc)) + 6), 255)
@@ -120,7 +121,9 @@ def dibujar_comanda(datos, ancho=ANCHO_DE_DISENO):
             dibujo.text((inicio, base + numero * alto_linea), linea, font=f_nombre, fill=0, anchor='ls')
         franjas.append(franja)
 
-    sangria = round(34 * esc)
+    # Mismo espacio a ambos lados del pedido, sin estrechar la cabecera.
+    sangria_pedido = round(54 * esc)
+    sangria = sangria_pedido + round(34 * esc)
 
     # --- cabecera ---
     espacio(4)
@@ -145,7 +148,7 @@ def dibujar_comanda(datos, ancho=ANCHO_DE_DISENO):
             separador()
         primero = False
         if bloque.get('plato'):
-            texto(bloque['plato'], f(28), interlineado=2)
+            texto(bloque['plato'], f(28), sangria=sangria_pedido, interlineado=2)
         for linea in bloque['lineas']:
             linea_producto(linea['cantidad'], linea['nombre'])
             for opcion in linea.get('opciones', []):
@@ -157,8 +160,8 @@ def dibujar_comanda(datos, ancho=ANCHO_DE_DISENO):
 
     if datos.get('nota_pedido'):
         separador(grueso=True)
-        texto('NOTA DEL PEDIDO', f(24), interlineado=2)
-        texto(f"* {datos['nota_pedido']}", f(28), interlineado=4)
+        texto('NOTA DEL PEDIDO', f(24), sangria=sangria_pedido, interlineado=2)
+        texto(f"* {datos['nota_pedido']}", f(28), sangria=sangria_pedido, interlineado=4)
 
     espacio(26)
 

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { runWithActiveGuard, hasActiveGuard } from './dirtyGuardRegistry';
 import { consumeSuppressedPopState } from './popStateSuppression';
+import { consumeNavigationDrawer } from './mobileBackLayerStack';
 
 /**
  * Reemplaza un simple `useState(vistaInicial)` para el router interno de
@@ -138,7 +139,11 @@ export default function useViewHistory(rootView) {
     runWithActiveGuard(() => {
       stackRef.current.push(view);
       persistStack(stackRef.current);
-      window.history.pushState({ __appView: view }, '');
+      if (consumeNavigationDrawer()) {
+        window.history.replaceState({ __appView: view }, '');
+      } else {
+        window.history.pushState({ __appView: view }, '');
+      }
       setActiveView(view);
     });
   }, []);

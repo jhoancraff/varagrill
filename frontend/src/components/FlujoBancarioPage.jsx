@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { formatBsRaw } from '../utils/currency';
 
 function pad2(value) {
@@ -68,87 +68,81 @@ function formatMontoDia(usd, bs) {
   return Number(usd) > 0 ? `$${formatMonto(usd)}` : '—';
 }
 
-function FlujoBancarioPage({ isMobile, onBack }) {
-  const [mesIso, setMesIso] = useState(mesActualIso());
-  const [bancoClave, setBancoClave] = useState('');
+function FlujoBancarioPage({ isMobile, onBack, onNavigate, detalle }) {
+  // Ambas vistas comparten la instancia y los filtros. La ruta también permite restaurar el detalle.
+  const paramsDetalle = new URLSearchParams(detalle);
+  const fecha = paramsDetalle.get('fecha');
+  const tipo = paramsDetalle.get('tipo');
+  const [mesIso, setMesIso] = useState(() => fecha?.slice(0, 7) || mesActualIso());
+  const [bancoClave, setBancoClave] = useState(() => paramsDetalle.get('banco') || '');
   const [bancos, setBancos] = useState([]);
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
 
-  // vista === 'detalle' reemplaza la tabla mensual por el detalle de un
-  // dia+tipo puntual (se ve y navega como "otra pagina", sin depender del
-  // router de la app — "Volver" regresa al mismo mes/banco seleccionado).
-  const [vista, setVista] = useState('resumen');
-  const [detalleParams, setDetalleParams] = useState(null);
-  const [detalleData, setDetalleData] = useState(null);
-  const [detalleLoading, setDetalleLoading] = useState(false);
-  const [detalleError, setDetalleError] = useState('');
+  const [resultadoDetalle, setResultadoDetalle] = useState(null);
 
-  const cargarResumen = useCallback(async (mes, banco) => {
-    setLoading(true);
-    setError('');
-    try {
-      const [anio, mesNum] = mes.split('-');
-      const params = banco ? `?anio=${anio}&mes=${Number(mesNum)}&banco=${encodeURIComponent(banco)}` : '';
-      const response = await fetch(`/api/admin/reportes/flujo-bancario/${params}`, { credentials: 'include', cache: 'no-store' });
-      const json = await response.json();
-      if (!response.ok || !json.ok) {
-        throw new Error(json.message || 'No se pudo cargar el flujo bancario.');
+  useEffect(() => {
+    const controller = new AbortController();
+    const { signal } = controller;
+    async function cargarResumen(mes, banco) {
+      setLoading(true);
+      setError('');
+      try {
+        const [anio, mesNum] = mes.split('-');
+        const params = banco ? `?anio=${anio}&mes=${Number(mesNum)}&banco=${encodeURIComponent(banco)}` : '';
+        const response = await fetch(`/api/admin/reportes/flujo-bancario/${params}`, { credentials: 'include', cache: 'no-store', signal });
+        const json = await response.json();
+        if (signal.aborted) return;
+        if (!response.ok || !json.ok) {
+          throw new Error(json.message || 'No se pudo cargar el flujo bancario.');
+        }
+        setData(json);
+        setBancos(json.bancos || []);
+        if (!banco && json.bancos && json.bancos.length > 0) {
+          setBancoClave(json.bancos[0].clave);
+        }
+      } catch (requestError) {
+        if (signal.aborted) return;
+        setError(requestError.message || 'No se pudo cargar el flujo bancario.');
+        setData(null);
+      } finally {
+        if (!signal.aborted) setLoading(false);
       }
-      setData(json);
-      setBancos(json.bancos || []);
-      if (!banco && json.bancos && json.bancos.length > 0) {
-        setBancoClave(json.bancos[0].clave);
-      }
-    } catch (requestError) {
-      setError(requestError.message || 'No se pudo cargar el flujo bancario.');
-      setData(null);
-    } finally {
-      setLoading(false);
     }
-  }, []);
-
-  useEffect(() => {
     cargarResumen(mesIso, bancoClave);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
-  useEffect(() => {
-    if (!bancoClave) return;
-    cargarResumen(mesIso, bancoClave);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    return () => controller.abort();
   }, [mesIso, bancoClave]);
 
-  const abrirDetalle = async (fecha, tipo) => {
-    setVista('detalle');
-    setDetalleParams({ fecha, tipo });
-    setDetalleData(null);
-    setDetalleError('');
-    setDetalleLoading(true);
-    try {
-      const response = await fetch(
-        `/api/admin/reportes/flujo-bancario/detalle/?fecha=${fecha}&banco=${encodeURIComponent(bancoClave)}&tipo=${tipo}`,
-        { credentials: 'include', cache: 'no-store' },
-      );
-      const json = await response.json();
-      if (!response.ok || !json.ok) {
-        throw new Error(json.message || 'No se pudo cargar el detalle de ese día.');
-      }
-      setDetalleData(json);
-    } catch (requestError) {
-      setDetalleError(requestError.message || 'No se pudo cargar el detalle de ese día.');
-    } finally {
-      setDetalleLoading(false);
-    }
+  const abrirDetalle = (fecha, tipo) => {
+    const params = new URLSearchParams({ fecha, banco: bancoClave, tipo });
+    onNavigate(`flujo-bancario:${params}`);
   };
 
-  const volverAlResumen = () => {
-    setVista('resumen');
-    setDetalleParams(null);
-    setDetalleData(null);
-    setDetalleError('');
-  };
+  useEffect(() => {
+    setResultadoDetalle(null);
+    if (!detalle) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    async function cargarDetalle() {
+      try {
+        const response = await fetch(`/api/admin/reportes/flujo-bancario/detalle/?${detalle}`, {
+          credentials: 'include', cache: 'no-store', signal,
+        });
+        const json = await response.json();
+        if (signal.aborted) return;
+        if (!response.ok || !json.ok) {
+          throw new Error(json.message || 'No se pudo cargar el detalle de ese día.');
+        }
+        setResultadoDetalle({ detalle, data: json });
+      } catch (error) {
+        if (signal.aborted) return;
+        setResultadoDetalle({ detalle, error: error.message || 'No se pudo cargar el detalle de ese día.' });
+      }
+    }
+    cargarDetalle();
+    return () => controller.abort();
+  }, [detalle]);
 
   const dias = data?.dias || [];
   const totalesMes = useMemo(() => {
@@ -167,9 +161,11 @@ function FlujoBancarioPage({ isMobile, onBack }) {
     };
   }, [dias, data]);
 
-  if (vista === 'detalle' && detalleParams) {
+  if (detalle && fecha) {
+    const detalleLoading = resultadoDetalle?.detalle !== detalle;
+    const { data: detalleData, error: detalleError } = resultadoDetalle || {};
     const movimientos = detalleData?.movimientos || [];
-    const esEntrada = detalleParams.tipo === 'entrada';
+    const esEntrada = tipo === 'entrada';
     // Igual que cada fila: nunca se suman bolívares y dólares en un solo
     // número. Lo normal es que todos los movimientos de un banco compartan
     // moneda; si por algo raro hay mezcla, se muestran los dos totales aparte.
@@ -177,15 +173,15 @@ function FlujoBancarioPage({ isMobile, onBack }) {
     const totalUsd = movimientos.filter((m) => m.monto_bs == null).reduce((acc, m) => acc + Number(m.monto), 0);
     return (
       <section style={containerStyle(isMobile)}>
-        <button type="button" onClick={volverAlResumen} style={backButtonStyle}>
+        <button type="button" onClick={onBack} style={backButtonStyle}>
           ← Volver al flujo del mes
         </button>
 
         <div>
           <h2 style={titleStyle(isMobile)}>
-            {esEntrada ? 'Entradas' : 'Salidas'} del {formatFechaCorta(detalleParams.fecha)}
+            {esEntrada ? 'Entradas' : 'Salidas'} del {formatFechaCorta(fecha)}
           </h2>
-          <p style={subtitleStyle}>{data?.banco} — {formatFechaCorta(detalleParams.fecha)}/{mesIso.split('-')[0]}</p>
+          <p style={subtitleStyle}>{data?.banco} — {formatFechaCorta(fecha)}/{mesIso.split('-')[0]}</p>
         </div>
 
         {detalleLoading ? <div style={emptyStyle}>Cargando...</div> : null}

@@ -39,6 +39,7 @@ function handlePopState() {
   }
   const top = stack.pop();
   if (top) {
+    if (top.navigationDrawer) suppressNextPopState();
     top.onClose();
   }
 }
@@ -47,12 +48,20 @@ if (typeof window !== 'undefined') {
   window.addEventListener('popstate', handlePopState);
 }
 
-export function pushLayer(onClose) {
+export function pushLayer(onClose, navigationDrawer = false) {
   const id = nextId;
   nextId += 1;
-  stack.push({ id, onClose });
+  stack.push({ id, onClose, navigationDrawer });
   window.history.pushState({ __mobileBackLayer: true }, '');
   return id;
+}
+
+// Al elegir un destino en el menú, su entrada pasa a ser la nueva vista.
+// La limpieza diferida del menú ya no debe hacer back() sobre ese destino.
+export function consumeNavigationDrawer() {
+  if (!stack.at(-1)?.navigationDrawer || !window.history.state?.__mobileBackLayer) return false;
+  stack.pop();
+  return true;
 }
 
 // Consume la entrada de historial de una capa que se cerró por cualquier

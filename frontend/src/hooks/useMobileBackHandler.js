@@ -35,7 +35,7 @@ import { pushLayer, popLayer } from './mobileBackLayerStack';
  * doble-invoke terminaba haciendo push + pop + push en el mismo tick y el
  * modal se cerraba solo apenas se abría (solo en desarrollo).
  */
-export default function useMobileBackHandler(isOpen, onClose) {
+export default function useMobileBackHandler(isOpen, onClose, { navigationDrawer = false } = {}) {
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
 
@@ -55,7 +55,7 @@ export default function useMobileBackHandler(isOpen, onClose) {
       clearTimeout(pendingPopTimeoutRef.current);
       pendingPopTimeoutRef.current = null;
     } else {
-      layerIdRef.current = pushLayer(() => onCloseRef.current());
+      layerIdRef.current = pushLayer(() => onCloseRef.current(), navigationDrawer);
     }
 
     return () => {
@@ -67,5 +67,5 @@ export default function useMobileBackHandler(isOpen, onClose) {
         }
       }, 0);
     };
-  }, [isOpen]);
+  }, [isOpen, navigationDrawer]);
 }

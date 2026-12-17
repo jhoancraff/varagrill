@@ -60,7 +60,7 @@ class ComandaBase(TestCase):
 class DatosDeLaComandaTests(ComandaBase):
     def test_una_mesa_local_trae_titulo_de_mesa_y_sin_barra_de_tipo(self):
         pedido = self.pedido()
-        datos = _datos_comanda(pedido, 'COCINA CG', [])
+        datos = _datos_comanda(pedido, [])
         self.assertEqual(datos['titulo'], 'MESA 7')
         self.assertEqual(datos['tipo'], '')
         self.assertEqual(datos['mesero'], 'carlos')
@@ -72,27 +72,27 @@ class DatosDeLaComandaTests(ComandaBase):
         pedido = self.pedido(tipo='delivery', mesa=None)
         pedido.cliente = VGCliente.objects.create(tipo_documento='V', numero_documento='111', nombre='Luis Gómez')
         pedido.save()
-        datos = _datos_comanda(pedido, 'BARRA', [])
+        datos = _datos_comanda(pedido, [])
         self.assertEqual(datos['titulo'], 'DELIVERY')
         self.assertEqual(datos['cliente_grande'], 'Luis Gómez')
         self.assertEqual(datos['cliente'], '')
 
     def test_para_llevar_sin_mesa_y_local_sin_mesa(self):
-        self.assertEqual(_datos_comanda(self.pedido(tipo='llevar', mesa=None), 'X', [])['titulo'], 'PARA LLEVAR')
-        self.assertEqual(_datos_comanda(self.pedido(tipo='local', mesa=None), 'X', [])['titulo'], 'SIN MESA')
+        self.assertEqual(_datos_comanda(self.pedido(tipo='llevar', mesa=None), [])['titulo'], 'PARA LLEVAR')
+        self.assertEqual(_datos_comanda(self.pedido(tipo='local', mesa=None), [])['titulo'], 'SIN MESA')
 
     def test_una_mesa_de_llevar_lleva_la_barra_de_tipo(self):
-        self.assertEqual(_datos_comanda(self.pedido(tipo='llevar'), 'X', [])['tipo'], 'PARA LLEVAR')
+        self.assertEqual(_datos_comanda(self.pedido(tipo='llevar'), [])['tipo'], 'PARA LLEVAR')
 
     def test_delivery_y_para_llevar_siempre_quedan_escritos_en_la_comanda(self):
         # Con mesa (barra de tipo) o sin mesa (titulo grande): la comanda nunca omite el tipo de pedido.
         for tipo, rotulo in (('delivery', 'DELIVERY'), ('llevar', 'PARA LLEVAR')):
             for mesa in (7, None):
-                datos = _datos_comanda(self.pedido(tipo=tipo, mesa=mesa), 'X', [])
+                datos = _datos_comanda(self.pedido(tipo=tipo, mesa=mesa), [])
                 self.assertIn(rotulo, (datos['titulo'], datos.get('tipo')), (tipo, mesa))
 
     def test_la_nota_del_pedido_viaja_en_los_datos(self):
-        self.assertEqual(_datos_comanda(self.pedido(notas='Entregar frío'), 'X', [])['nota_pedido'], 'Entregar frío')
+        self.assertEqual(_datos_comanda(self.pedido(notas='Entregar frío'), [])['nota_pedido'], 'Entregar frío')
 
 
 class BloquesDeLaComandaTests(ComandaBase):
@@ -123,13 +123,13 @@ class BloquesDeLaComandaTests(ComandaBase):
         self.assertEqual(linea['nota'], 'sin sal')
         self.assertEqual(linea['opciones'], ['Aderezo: Salsa rosada'])
 
-    def test_un_plato_armado_con_varias_lineas_lleva_su_barra(self):
+    def test_un_plato_armado_con_varias_lineas_conserva_solo_su_numero(self):
         pedido = self.pedido()
         self.detalle(pedido, self.yuca, grupo_armado=2)
         self.detalle(pedido, self.tequenos, grupo_armado=2)
         items, _ = self.items(pedido)
         bloques = _bloques_comanda(items)
-        self.assertEqual(bloques[0]['plato'], 'PLATO 2 - COCINA CG')
+        self.assertEqual(bloques[0]['plato'], 'PLATO 2')
         self.assertEqual(len(bloques[0]['lineas']), 2)
 
     def test_un_acompanante_de_grupo_dinamico_sale_en_la_comanda_de_su_categoria(self):
@@ -144,10 +144,10 @@ class BloquesDeLaComandaTests(ComandaBase):
 
 class DibujoDeLaComandaTests(TestCase):
     DATOS = {
-        'estacion': 'COCINA', 'titulo': 'MESA 7', 'tipo': '', 'pedido': 482, 'hora': '06/11 14:32',
+        'titulo': 'MESA 7', 'tipo': '', 'pedido': 482, 'hora': '06/11 14:32',
         'cliente': 'Ana Pérez', 'mesero': 'carlos', 'nota_pedido': 'Entregar frío, para llevar',
         'bloques': [
-            {'plato': 'PLATO 1 - ENTRADA', 'lineas': [{'cantidad': '2x', 'nombre': 'Tequeños', 'nota': 'SIN PICANTE', 'opciones': [], 'adicionales': []}]},
+            {'plato': 'PLATO 1', 'lineas': [{'cantidad': '2x', 'nombre': 'Tequeños', 'nota': 'SIN PICANTE', 'opciones': [], 'adicionales': []}]},
             {'plato': None, 'lineas': [{'cantidad': '350g', 'nombre': 'Punta trasera', 'nota': '', 'opciones': ['Término: medio'], 'adicionales': [{'cantidad': '1x', 'nombre': 'Queso extra'}]}]},
         ],
     }
@@ -159,19 +159,20 @@ class DibujoDeLaComandaTests(TestCase):
             with self.subTest(ancho=ancho), patch('varagrill.comanda_grafica._fuente', wraps=_fuente) as fuente:
                 dibujar_comanda(self.DATOS, ancho=ancho)
                 tamanos = {llamada.args[0] for llamada in fuente.call_args_list}
-                originales = (46, 58, 28, 26, 40, 34, 24)
+                originales = (58, 28, 26, 40, 34, 24)
                 self.assertEqual(tamanos, {round(t * ancho / 576 * 0.75) for t in originales})
 
-    def test_la_imagen_tiene_el_ancho_pedido_y_el_rotulo_negro_arriba(self):
+    def test_la_imagen_tiene_el_ancho_pedido_y_empieza_por_la_mesa(self):
         for ancho in (576, 384):
             imagen = dibujar_comanda(self.DATOS, ancho=ancho)
             self.assertEqual(imagen.width, ancho)
             self.assertGreater(imagen.height, 300)
-            # La barra negra de la estación: un punto dentro de ella, arriba y a la izquierda del texto.
-            self.assertEqual(imagen.getpixel((ancho // 2 - ancho // 3, 40)), 0, ancho)
+            with patch('PIL.ImageDraw.ImageDraw.text') as dibujar:
+                dibujar_comanda(self.DATOS, ancho=ancho)
+            self.assertEqual(dibujar.call_args_list[0].args[1], 'MESA 7')
 
     def test_textos_largos_y_caracteres_especiales_no_rompen(self):
-        datos = dict(self.DATOS, estacion='ESPECIALIDAD DE LA CASA / GUARNICIONES / ENTRADAS')
+        datos = dict(self.DATOS)
         datos['bloques'] = [{'plato': None, 'lineas': [
             {'cantidad': f'{n}x', 'nombre': 'Hamburguesa doble con queso, tocineta y salsa de la casa ñandú ' * 2, 'nota': 'sin cebolla ni picante ' * 6,
              'opciones': ['Término: tres cuartos'], 'adicionales': [{'cantidad': '2x', 'nombre': 'Tocineta extra'}]} for n in range(1, 25)
@@ -203,7 +204,11 @@ class ComandaEnBytesTests(ComandaBase):
     def test_la_secundaria_tambien_sale_como_imagen(self):
         pedido = self.pedido()
         detalle = self.detalle(pedido, self.punta, peso_gramos='350', grupo_armado=2)
-        ticket = _build_ticket_secundario_bytes(pedido, self.parrilla, [detalle])
+        with patch('varagrill.comanda_grafica.dibujar_comanda', wraps=dibujar_comanda) as dibujar:
+            ticket = _build_ticket_secundario_bytes(pedido, self.parrilla, [detalle])
+        datos = dibujar.call_args.args[0]
+        self.assertNotIn('estacion', datos)
+        self.assertEqual(datos['bloques'][0]['plato'], 'PLATO 2')
         self.assertIn(RASTER, ticket)
         self.assertTrue(ticket.endswith(CUT))
 
@@ -213,7 +218,8 @@ class ComandaEnBytesTests(ComandaBase):
         ticket = _build_ticket_bytes(pedido, [self.cocina], items)
         self.assertNotIn(RASTER, ticket)
         self.assertIn(b'\x1bM\x01', ticket)
-        for texto in (b'VARAGRILL', b'COCINA CG', b'Mesero: carlos', 'Tequeños'.encode('cp1252'), b'* sin picante'):
+        self.assertNotIn(b'COCINA CG', ticket)
+        for texto in (b'VARAGRILL', b'Mesero: carlos', 'Tequeños'.encode('cp1252'), b'* sin picante'):
             self.assertIn(texto, ticket)
 
     def test_si_falla_el_dibujo_sale_el_texto_y_nunca_se_pierde_la_comanda(self):
@@ -227,6 +233,7 @@ class ComandaEnBytesTests(ComandaBase):
         self.assertIn(b'\x1bM\x01', secundario)
         self.assertIn(b'Mesero: carlos', secundario)
         for copia in (ticket, secundario):
+            self.assertNotIn(b'COCINA CG', copia)
             self.assertIn('Tequeños'.ljust(30).encode('cp1252') + b'1x', copia)
 
     @override_settings(COMANDA_ANCHO_PUNTOS=384)

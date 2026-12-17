@@ -2,10 +2,9 @@
 Comandas de cocina / parrilla / barra dibujadas como imagen (Pillow), con la misma tipografía
 que la nota de entrega (ver ticket_grafico.py) pero SIN logo, pensadas para leerse de lejos:
 
-  - rótulo negro con la estación (COCINA, PARRILLA, BARRA),
   - MESA N grande (o el tipo de pedido y el cliente cuando no hay mesa),
   - pedido, hora, cliente y mesero en letra mediana,
-  - cada plato armado en una barra negra, con cantidad y nombre en negrita grande,
+  - cada plato armado con su número, con cantidad y nombre en negrita grande,
   - opciones (») y adicionales (+) más pequeños, y las notas con asterisco (*), sin caja.
 
 Este módulo solo DIBUJA a partir de un diccionario simple (ver `dibujar_comanda`); quién arma ese
@@ -27,12 +26,11 @@ def _escala(ancho):
 def dibujar_comanda(datos, ancho=ANCHO_DE_DISENO):
     """
     `datos`:
-      estacion          texto del rótulo negro de arriba
       titulo            línea grande ("MESA 7", "DELIVERY", "SIN MESA")
       cliente_grande    (opcional) nombre del cliente en grande, bajo el título (pedidos sin mesa)
       tipo              (opcional) texto de la barra de tipo de pedido ("DELIVERY"); vacío = no se dibuja
       pedido, hora, cliente, mesero    la fila de datos del pedido (cliente puede ir vacío)
-      bloques           [{'plato': 'PLATO 2 - CARNES' | None,
+      bloques           [{'plato': 'PLATO 2' | None,
                           'lineas': [{'cantidad', 'nombre', 'nota', 'opciones': [...], 'adicionales': [...]}]}]
       nota_pedido       (opcional) nota general del pedido
     Devuelve una imagen 'L' (255 = blanco) de `ancho` puntos.
@@ -83,7 +81,7 @@ def dibujar_comanda(datos, ancho=ANCHO_DE_DISENO):
             dibujo.text((x, 2 + numero * alto_linea), linea, font=fuente, fill=0)
         franjas.append(franja)
 
-    def barra_negra(contenido, fuente, alineacion='centro', relleno=10):
+    def barra_negra(contenido, fuente, relleno):
         relleno = round(relleno * esc)
         lineas = envolver(contenido, fuente, ancho - 2 * margen - 2 * relleno)
         alto_linea = fuente.size + round(4 * esc)
@@ -93,7 +91,7 @@ def dibujar_comanda(datos, ancho=ANCHO_DE_DISENO):
         dibujo.rectangle((margen, 4, ancho - margen, 4 + alto), fill=0)
         for numero, linea in enumerate(lineas):
             largo = fuente.getlength(linea)
-            x = (ancho - largo) / 2 if alineacion == 'centro' else margen + 14 * esc
+            x = (ancho - largo) / 2
             dibujo.text((x, 4 + relleno - 2 + numero * alto_linea), linea, font=fuente, fill=255)
         franjas.append(franja)
 
@@ -126,8 +124,6 @@ def dibujar_comanda(datos, ancho=ANCHO_DE_DISENO):
 
     # --- cabecera ---
     espacio(4)
-    barra_negra(datos['estacion'], f(46), relleno=12)
-    espacio(6)
     texto(datos['titulo'], f(58), 'centro', interlineado=2)
     if datos.get('cliente_grande'):
         texto(datos['cliente_grande'], f(40), 'centro', interlineado=2)
@@ -149,7 +145,7 @@ def dibujar_comanda(datos, ancho=ANCHO_DE_DISENO):
             separador()
         primero = False
         if bloque.get('plato'):
-            barra_negra(bloque['plato'], f(28), alineacion='izq', relleno=4)
+            texto(bloque['plato'], f(28), interlineado=2)
         for linea in bloque['lineas']:
             linea_producto(linea['cantidad'], linea['nombre'])
             for opcion in linea.get('opciones', []):

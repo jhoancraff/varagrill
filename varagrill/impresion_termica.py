@@ -216,16 +216,8 @@ def _render_item_individual(item):
 def _es_prioritario(grupo_items):
     """True si algún ítem del plato pertenece a una categoría con prioridad_comanda (ej.
     Entrada) — ese plato debe imprimirse primero y con su propio encabezado "PLATO N"
-    aunque sea una sola línea (ver _split_items_para_ticket y _plato_categoria_label)."""
+    aunque sea una sola línea (ver _split_items_para_ticket)."""
     return any(item['categoria'] is not None and item['categoria'].prioridad_comanda for item in grupo_items)
-
-
-def _plato_categoria_label(items):
-    """Nombres de categoría (sin repetir, en mayúsculas) de los ítems de un plato, para el
-    encabezado "PLATO N - CATEGORÍA". Normalmente es una sola (ej. "ENTRADA"); si el plato
-    combina categorías distintas (armado manual mezclando productos) se listan todas."""
-    nombres = sorted({item['categoria'].nombre.upper() for item in items if item['categoria'] is not None})
-    return ' / '.join(nombres)
 
 
 def _split_items_para_ticket(items):
@@ -338,12 +330,6 @@ def _consolidar_items(items):
 def _build_ticket_texto_bytes(pedido, categorias, items):
     mesa_label = f'Mesa {pedido.mesa.numero}' if pedido.mesa else 'Sin mesa'
     hora = pedido.fecha_creacion.strftime('%d/%m %H:%M')
-    # Un mismo ticket puede combinar varias categorías cuando comparten impresora
-    # (ej: Carnes + Guarniciones + Entradas en la impresora de cocina). Ya no se
-    # etiqueta cada línea con su categoría (el título "PLATO N" en negrita ya separa
-    # cada plato); este encabezado solo indica qué estación imprimió el ticket.
-    encabezado = ' / '.join(sorted(c.nombre.upper() for c in categorias))
-
     out = bytearray()
     # Secuencia mínima robusta para este equipo: reset ESC/POS + salir de modo
     # Kanji + fijar code page Windows-1252 antes de enviar texto.
@@ -360,7 +346,6 @@ def _build_ticket_texto_bytes(pedido, categorias, items):
     out += BOLD_ON
     out += _text('VARAGRILL') + FEED
     out += BOLD_OFF
-    out += _text(encabezado) + FEED
     out += ALIGN_LEFT
     out += _text('=' * LINE_WIDTH) + FEED
     # Cliente, mesa y mesero en negrita y doble alto: son el primer dato que
@@ -392,8 +377,7 @@ def _build_ticket_texto_bytes(pedido, categorias, items):
         if not primer_bloque:
             out += _text('-' * LINE_WIDTH) + FEED
         primer_bloque = False
-        etiqueta_categoria = _plato_categoria_label(plato_items)
-        texto_plato = f'PLATO {grupo_id} - {etiqueta_categoria}' if etiqueta_categoria else f'PLATO {grupo_id}'
+        texto_plato = f'PLATO {grupo_id}'
         out += BOLD_ON + DOUBLE_HEIGHT
         out += _text(texto_plato) + FEED
         out += NORMAL_SIZE + BOLD_OFF
@@ -449,7 +433,6 @@ def _build_ticket_secundario_texto_bytes(pedido, categoria, detalles):
     out += BOLD_ON
     out += _text('VARAGRILL') + FEED
     out += BOLD_OFF
-    out += _text(categoria.nombre.upper()) + FEED
     out += ALIGN_LEFT
     out += _text('=' * LINE_WIDTH) + FEED
     # Mismo criterio de prioridad que el ticket completo (ver _build_ticket_bytes):
@@ -467,7 +450,7 @@ def _build_ticket_secundario_texto_bytes(pedido, categoria, detalles):
 
     for detalle in detalles:
         if detalle.grupo_armado:
-            out += BOLD_ON + _text(f'Plato {detalle.grupo_armado} - {categoria.nombre.upper()}') + BOLD_OFF + FEED
+            out += BOLD_ON + _text(f'Plato {detalle.grupo_armado}') + BOLD_OFF + FEED
         out += _render_linea_reducida(detalle)
 
     out += FEED + FEED + FEED + FEED
@@ -522,13 +505,12 @@ def _linea_comanda(item, cantidad=None):
 
 
 def _bloques_comanda(items):
-    """Platos armados (con su barra "PLATO N - CATEGORÍA") y, al final, un solo bloque con todo lo consolidado."""
+    """Platos armados (con su número de plato) y, al final, un solo bloque con todo lo consolidado."""
     platos, consolidables = _split_items_para_ticket(items)
     bloques = []
     for grupo_id, plato_items in platos:
-        etiqueta = _plato_categoria_label(plato_items)
         bloques.append({
-            'plato': f'PLATO {grupo_id} - {etiqueta}' if etiqueta else f'PLATO {grupo_id}',
+            'plato': f'PLATO {grupo_id}',
             'lineas': [_linea_comanda(item) for item in plato_items],
         })
     lineas = [_linea_comanda(grupo['item'], grupo['cantidad']) for grupo in _consolidar_grupos(consolidables)]
@@ -537,11 +519,10 @@ def _bloques_comanda(items):
     return bloques
 
 
-def _datos_comanda(pedido, estacion, bloques):
+def _datos_comanda(pedido, bloques):
     tipo = _tipo_pedido_label(pedido.tipo_pedido)
     cliente = pedido.cliente.nombre if pedido.cliente else 'Consumidor Final'
     datos = {
-        'estacion': estacion,
         'pedido': pedido.id,
         'hora': pedido.fecha_creacion.strftime('%d/%m %H:%M'),
         'cliente': cliente,
@@ -576,8 +557,7 @@ def _build_ticket_bytes(pedido, categorias, items):
     """Comanda de una impresora: gráfica si se puede; si algo falla (Pillow, fuentes) cae al texto de siempre."""
     if _comanda_grafica_activa():
         try:
-            estacion = ' / '.join(sorted(c.nombre.upper() for c in categorias))
-            return _comanda_a_bytes(_datos_comanda(pedido, estacion, _bloques_comanda(items)))
+            return _comanda_a_bytes(_datos_comanda(pedido, _bloques_comanda(items)))
         except Exception:
             logger.exception('No se pudo dibujar la comanda del pedido %s; se imprime en texto.', pedido.id)
     return _build_ticket_texto_bytes(pedido, categorias, items)
@@ -594,10 +574,10 @@ def _build_ticket_secundario_bytes(pedido, categoria, detalles):
                     'nota': detalle.notas or '', 'opciones': [], 'adicionales': [],
                 }
                 bloques.append({
-                    'plato': f'PLATO {detalle.grupo_armado} - {categoria.nombre.upper()}' if detalle.grupo_armado else None,
+                    'plato': f'PLATO {detalle.grupo_armado}' if detalle.grupo_armado else None,
                     'lineas': [linea],
                 })
-            return _comanda_a_bytes(_datos_comanda(pedido, categoria.nombre.upper(), bloques))
+            return _comanda_a_bytes(_datos_comanda(pedido, bloques))
         except Exception:
             logger.exception('No se pudo dibujar la comanda secundaria del pedido %s; se imprime en texto.', pedido.id)
     return _build_ticket_secundario_texto_bytes(pedido, categoria, detalles)

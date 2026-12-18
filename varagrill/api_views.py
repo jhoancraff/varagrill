@@ -6404,6 +6404,30 @@ def _otro_mesero_en_mesa(mesa, excluir_usuario, excluir_pedido_pk=None):
     return None
 
 
+def _rango_pedidos_abiertos(request, puede_filtrar):
+    hoy = timezone.localdate()
+    if 'desde' not in request.GET and 'hasta' not in request.GET:
+        return (hoy, hoy), None
+    if not puede_filtrar:
+        return None, _auth_response({'ok': False, 'message': 'No tienes permiso para consultar otras fechas.'}, status=403)
+    try:
+        desde = date.fromisoformat(request.GET.get('desde', ''))
+        hasta = date.fromisoformat(request.GET.get('hasta', ''))
+        if desde > hasta or hasta > hoy:
+            raise ValueError
+    except ValueError:
+        return None, _auth_response({'ok': False, 'message': 'Selecciona un rango válido hasta hoy.'}, status=400)
+    return (desde, hasta), None
+
+
+def _actualizar_pedidos_del_dia(usuario, hasta):
+    # Una consulta exclusivamente histórica no debe disparar cambios de estado.
+    if hasta == timezone.localdate():
+        _avanzar_pedidos_en_preparacion_vencidos(usuario)
+        _avanzar_pedidos_listos_vencidos(usuario)
+        _cancelar_pedidos_vacios(usuario)
+
+
 def mesas_atendidas_view(request):
     if request.method != 'GET':
         return _auth_response({'ok': False, 'message': 'Metodo no permitido.'}, status=405)
@@ -6417,11 +6441,6 @@ def mesas_atendidas_view(request):
     # el tiempo (ver MesasAtendidasPage.jsx, polling cada 15s), así que es el
     # lugar que mantiene viva la cadena de avance automático a 'listo'/
     # 'entregado' — ver _avanzar_pedidos_en_preparacion_vencidos.
-    _avanzar_pedidos_en_preparacion_vencidos(request.user)
-    _avanzar_pedidos_listos_vencidos(request.user)
-    _cancelar_pedidos_vacios(request.user)
-
-    hoy = timezone.localdate()
     # Cajera/admin/contador ven las mesas de TODOS los meseros (no solo las propias) —
     # así pueden entrar a la mesa de un mesero desbordado y registrarle una ronda desde
     # ahí (ver el mismo criterio en pedido_create_view/pedido_update_view, que además
@@ -6430,6 +6449,11 @@ def mesas_atendidas_view(request):
     # frente a las mesas de sus compañeros.
     ver_todas_las_mesas = _is_cajera_user(request.user) or _is_admin_user(request.user)
 
+    rango, error = _rango_pedidos_abiertos(request, ver_todas_las_mesas)
+    if error:
+        return error
+    _actualizar_pedidos_del_dia(request.user, rango[1])
+
     # Solo pedidos todavía abiertos (ni pagados ni cancelados): en cuanto caja cobra
     # el último pedido abierto de una mesa, esa mesa deja de aparecer acá para el
     # mesero. Si más tarde llega gente nueva a esa misma mesa y se le crea un pedido,
@@ -6437,7 +6461,7 @@ def mesas_atendidas_view(request):
     # de antes (eso era lo que confundía al mesero: veía el total viejo sumado al de
     # la mesa recién ocupada).
     pedidos_qs = VGPedido.objects.filter(
-        mesa__isnull=False, fecha_creacion__date=hoy,
+        mesa__isnull=False, fecha_creacion__date__range=rango,
         estado__in=MESA_ABIERTA_ORDER_STATES,
     )
     if not ver_todas_las_mesas:
@@ -6454,7 +6478,9 @@ def mesas_atendidas_view(request):
 
     mesas_por_id = {}
     for pedido in pedidos:
-        entry = mesas_por_id.setdefault(pedido.mesa_id, {
+        fecha = timezone.localdate(pedido.fecha_creacion)
+        entry = mesas_por_id.setdefault((pedido.mesa_id, fecha), {
+            'fecha': fecha,
             'mesa_id': pedido.mesa_id,
             'mesa_numero': pedido.mesa.numero,
             'pedidos': [],
@@ -6471,6 +6497,7 @@ def mesas_atendidas_view(request):
         total = sum((p.total for p in pedidos_mesa), Decimal('0.00'))
         mesas_payload.append({
             'mesa_id': entry['mesa_id'],
+            'fecha': entry['fecha'],
             'mesa_numero': entry['mesa_numero'],
             'estado': 'abierta',
             'total': str(total),
@@ -6495,11 +6522,12 @@ def mesas_atendidas_view(request):
             ],
         })
 
-    mesas_payload.sort(key=lambda m: m['mesa_numero'])
+    mesas_payload.sort(key=lambda m: (-m['fecha'].toordinal(), m['mesa_numero']))
 
     return _auth_response({
         'ok': True,
         'server_time': timezone.now().isoformat(),
+        'desde': rango[0], 'hasta': rango[1],
         'mesas': mesas_payload,
         'todas_las_mesas': ver_todas_las_mesas,
     })
@@ -6510,11 +6538,7 @@ def pedidos_delivery_view(request):
     Equivalente a mesas_atendidas_view pero para pedidos 'llevar'/'delivery' —
     estos no tienen mesa (ver NewOrderPage.jsx), así que mesas_atendidas_view
     (mesa__isnull=False) los deja invisibles: sin esta vista no había forma de
-    verlos para agregarles una ronda si el cliente pide algo más antes de que
-    salga el pedido. Se agrupan por cliente (en vez de por mesa) porque es lo
-    unico estable que comparten varios pedidos de un mismo cliente — ver
-    _resolve_or_create_cliente, que ya reutiliza el mismo VGCliente cuando se
-    repite la cedula (o el nombre exacto, sin cedula).
+    verlos para agregarles una ronda. Se separan por ancla de pedido y fecha local.
 
     Reservada a cajera/admin/contador (_is_admin_user ya cubre contador, ver su
     docstring en auth_helpers.py) — un mesero no gestiona pedidos para llevar
@@ -6526,19 +6550,19 @@ def pedidos_delivery_view(request):
     if not (_is_admin_user(request.user) or _is_cajera_user(request.user)):
         return _auth_response({'ok': False, 'message': 'No tienes permiso para ver esta seccion.'}, status=401)
 
-    _avanzar_pedidos_en_preparacion_vencidos(request.user)
-    _avanzar_pedidos_listos_vencidos(request.user)
-    _cancelar_pedidos_vacios(request.user)
-
-    hoy = timezone.localdate()
+    rango, error = _rango_pedidos_abiertos(request, True)
+    if error:
+        return error
+    _actualizar_pedidos_del_dia(request.user, rango[1])
     pedidos = (
         VGPedido.objects.filter(
             mesa__isnull=True, tipo_pedido__in=['llevar', 'delivery'],
-            fecha_creacion__date=hoy, estado__in=MESA_ABIERTA_ORDER_STATES,
+            fecha_creacion__date__range=rango, estado__in=MESA_ABIERTA_ORDER_STATES,
             nota_credito_origen__isnull=True,  # ya pagado por la devolución que lo originó — ver pedido_create_view
         )
         .select_related('cliente', 'usuario')
         .prefetch_related(
+            'servicios',
             'detalles__producto', 'detalles__adicionales__preparacion',
             'detalles__opciones__preparacion', 'detalles__opciones__producto', 'detalles__opciones__grupo',
         )
@@ -6553,7 +6577,9 @@ def pedidos_delivery_view(request):
     grupos_por_ancla = {}
     for pedido in pedidos:
         grupo_id = pedido.grupo_pedido_id or pedido.id
-        entry = grupos_por_ancla.setdefault(grupo_id, {
+        fecha = timezone.localdate(pedido.fecha_creacion)
+        entry = grupos_por_ancla.setdefault((grupo_id, fecha), {
+            'fecha': fecha,
             'grupo_id': grupo_id,
             'cliente_id': pedido.cliente_id,
             'cliente_nombre': pedido.cliente.nombre if pedido.cliente else '',
@@ -6574,6 +6600,7 @@ def pedidos_delivery_view(request):
         total = sum((p.total for p in pedidos_grupo), Decimal('0.00'))
         grupos_payload.append({
             'grupo_id': entry['grupo_id'],
+            'fecha': entry['fecha'],
             'cliente_id': entry['cliente_id'],
             'cliente_nombre': entry['cliente_nombre'],
             'cliente_telefono': entry['cliente_telefono'],
@@ -6606,6 +6633,7 @@ def pedidos_delivery_view(request):
     return _auth_response({
         'ok': True,
         'server_time': timezone.now().isoformat(),
+        'desde': rango[0], 'hasta': rango[1],
         'pedidos_delivery': grupos_payload,
     })
 
@@ -6651,7 +6679,7 @@ def mesas_ocupadas_view(request):
 @csrf_exempt
 def mesa_atendida_mover_view(request):
     """
-    Mueve TODOS los pedidos abiertos (no pagados/cancelados) de una mesa del
+    Mueve los pedidos abiertos de la fecha seleccionada de una mesa del
     mesero a otra mesa — para cuando el cliente cambia de puesto. Solo mueve
     los pedidos del propio mesero (mismo criterio de privacidad que el resto
     de "mesas atendidas"); los ya pagados/cancelados de esa mesa se quedan
@@ -6669,6 +6697,11 @@ def mesa_atendida_mover_view(request):
         return _auth_response({'ok': False, 'message': 'Formato JSON invalido.'}, status=400)
 
     try:
+        fecha = date.fromisoformat(data['fecha']) if 'fecha' in data else timezone.localdate()
+        if fecha > timezone.localdate() or (fecha != timezone.localdate() and not (
+            _is_admin_user(request.user) or _is_cajera_user(request.user)
+        )):
+            return _auth_response({'ok': False, 'message': 'Fecha no permitida.'}, status=403)
         mesa_origen_id = int(data.get('mesa_origen_id'))
         mesa_destino_id = int(data.get('mesa_destino_id'))
     except (TypeError, ValueError):
@@ -6698,7 +6731,8 @@ def mesa_atendida_mover_view(request):
         pedidos = list(
             VGPedido.objects
             .select_for_update()
-            .filter(usuario=request.user, mesa_id=mesa_origen_id, estado__in=MESA_ABIERTA_ORDER_STATES)
+            .filter(usuario=request.user, mesa_id=mesa_origen_id, estado__in=MESA_ABIERTA_ORDER_STATES,
+                    fecha_creacion__date=fecha)
         )
         if not pedidos:
             return _auth_response(

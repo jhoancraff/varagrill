@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import BotonDescargarPdf from './BotonDescargarPdf';
 import { formatBsRaw } from '../utils/currency';
 
 function pad2(value) {
@@ -8,6 +9,14 @@ function pad2(value) {
 function mesActualIso() {
   const now = new Date();
   return `${now.getFullYear()}-${pad2(now.getMonth() + 1)}`;
+}
+
+function rangoDelMes(mesIso) {
+  if (!mesIso) return { desde: '', hasta: '' };
+  const [anio, mes] = mesIso.split('-').map(Number);
+  const fin = new Date(0);
+  fin.setUTCFullYear(anio, mes, 0);
+  return { desde: `${mesIso}-01`, hasta: `${mesIso}-${pad2(fin.getUTCDate())}` };
 }
 
 function formatMonto(value) {
@@ -81,6 +90,13 @@ function FlujoBancarioPage({ desdeInicio, mesInicial, isMobile, onBack, onNaviga
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [rangoPdf, setRangoPdf] = useState(() => rangoDelMes(mesIso));
+  const [errorPdf, setErrorPdf] = useState('');
+  const bancoActual = bancos.find((banco) => banco.clave === bancoClave);
+  const cambiarFechaPdf = (campo, valor) => {
+    setRangoPdf((actual) => ({ ...actual, [campo]: valor }));
+    setErrorPdf('');
+  };
 
   const [resultadoDetalle, setResultadoDetalle] = useState(null);
 
@@ -248,11 +264,19 @@ function FlujoBancarioPage({ desdeInicio, mesInicial, isMobile, onBack, onNaviga
       <div style={filtersRowStyle(isMobile)}>
         <label style={dateLabelStyle}>
           Mes
-          <input type="month" value={mesIso} onChange={(event) => setMesIso(event.target.value)} style={dateInputStyle} />
+          <input type="month" value={mesIso} onChange={(event) => {
+            const mes = event.target.value;
+            setMesIso(mes);
+            setRangoPdf(rangoDelMes(mes));
+            setErrorPdf('');
+          }} style={dateInputStyle} />
         </label>
         <label style={dateLabelStyle}>
           Banco
-          <select value={bancoClave} onChange={(event) => setBancoClave(event.target.value)} style={dateInputStyle}>
+          <select value={bancoClave} onChange={(event) => {
+            setBancoClave(event.target.value);
+            setErrorPdf('');
+          }} style={dateInputStyle}>
             {bancos.length === 0 ? <option value="">Sin bancos configurados</option> : null}
             {bancos.map((banco) => (
               <option key={banco.clave} value={banco.clave}>{banco.nombre}</option>
@@ -260,6 +284,32 @@ function FlujoBancarioPage({ desdeInicio, mesInicial, isMobile, onBack, onNaviga
           </select>
         </label>
       </div>
+
+      <section className="no-print" style={panelStyle} aria-label="Descargar flujo bancario">
+        <div style={filtersRowStyle(isMobile)}>
+          <label style={dateLabelStyle}>
+            Desde (PDF)
+            <input type="date" value={rangoPdf.desde} max={rangoPdf.hasta || undefined} style={dateInputStyle}
+              onChange={(event) => cambiarFechaPdf('desde', event.target.value)} />
+          </label>
+          <label style={dateLabelStyle}>
+            Hasta (PDF)
+            <input type="date" value={rangoPdf.hasta} min={rangoPdf.desde || undefined} style={dateInputStyle}
+              onChange={(event) => cambiarFechaPdf('hasta', event.target.value)} />
+          </label>
+          <BotonDescargarPdf
+            key={bancoClave}
+            url="/api/admin/reportes/flujo-bancario/pdf/"
+            params={{ ...rangoPdf, banco: bancoClave }}
+            disabled={!bancoActual?.pdf_bs || !rangoPdf.desde || !rangoPdf.hasta || rangoPdf.desde > rangoPdf.hasta}
+            onError={setErrorPdf}
+          >
+            Descargar PDF detallado en Bs
+          </BotonDescargarPdf>
+        </div>
+        {bancoActual?.pdf_bs === false && <div style={summaryStyle}>Selecciona una cuenta bancaria en bolívares.</div>}
+        {errorPdf && <div role="alert" style={noticeStyle}>{errorPdf}</div>}
+      </section>
 
       {loading ? <div style={emptyStyle}>Cargando reporte...</div> : null}
       {!loading && error ? <div style={noticeStyle}>{error}</div> : null}

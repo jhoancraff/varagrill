@@ -120,6 +120,32 @@ class AdelantosCompraTests(TestCase):
                 dia = next(d for d in mes['dias'] if d['fecha'] == fecha)
                 self.assertEqual(dia[f'{tipo}_bs'], importe)
 
+    def test_pdf_flujo_bancario_exporta_adelanto_y_reintegro(self):
+        ayer = self.hoy - timedelta(days=1)
+        adelanto = self.registro(fecha_pago=ayer.isoformat())
+        self.cambiar(adelanto, 'reintegrar', importe='1970.49', metodo_pago_id=self.banco.pk)
+        flujo = reportes.flujo_bancario_rango(ayer, self.hoy, [self.banco.pk])
+        self.assertEqual(
+            [(m['fecha'], m['tipo'], m['monto_bs']) for m in flujo['movimientos']],
+            [(ayer, 'salida', Decimal('2000.37')), (self.hoy, 'entrada', Decimal('1970.49'))],
+        )
+        self.assertEqual(flujo['movimientos'][0]['registrado_en'].date(), self.hoy)
+        self.assertEqual(flujo['saldo_inicial'], Decimal('0'))
+        self.assertEqual(flujo['neto'], Decimal('-29.88'))
+        self.assertEqual(flujo['saldo_final'], Decimal('-29.88'))
+
+        url = '/api/admin/reportes/flujo-bancario/pdf/'
+        params = {'banco': self.banco.cuenta_bancaria, 'desde': ayer.isoformat(), 'hasta': self.hoy.isoformat()}
+        respuesta = self.client.get(url, params)
+        self.assertEqual(respuesta.status_code, 200)
+        self.assertEqual(respuesta['Content-Type'], 'application/pdf')
+        self.assertTrue(respuesta['Content-Disposition'].startswith('attachment; filename="flujo-bancario-bnc-juridico-'))
+        self.assertTrue(respuesta.content.startswith(b'%PDF-'))
+        self.assertEqual(self.client.get(url, {**params, 'banco': f'__metodo_{self.usd.pk}'}).status_code, 400)
+        self.assertEqual(self.client.get(url, {**params, 'hasta': (ayer - timedelta(days=1)).isoformat()}).status_code, 400)
+        self.client.logout()
+        self.assertEqual(self.client.get(url, params).status_code, 401)
+
     def test_manual_baja_deuda_y_bloquea_doble_aplicacion(self):
         adelanto = self.registro()
         self.linea_manual()

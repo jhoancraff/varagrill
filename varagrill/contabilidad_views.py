@@ -2197,7 +2197,10 @@ def reporte_flujo_bancario_view(request):
     if not _is_admin_user(request.user):
         return _auth_response({'ok': False, 'message': 'Debes iniciar sesion como administrador.'}, status=401)
 
-    bancos_payload = [{'clave': banco['clave'], 'nombre': banco['nombre']} for banco in _bancos_seleccionables()]
+    bancos_payload = [
+        {'clave': banco['clave'], 'nombre': banco['nombre'], 'pdf_bs': bool(banco['metodo_ids_pdf'])}
+        for banco in _bancos_seleccionables()
+    ]
 
     anio_raw = request.GET.get('anio')
     mes_raw = request.GET.get('mes')

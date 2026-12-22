@@ -1099,9 +1099,12 @@ def _bancos_seleccionables():
                 'clave': clave,
                 'nombre': metodo.cuenta_bancaria or metodo.nombre,
                 'metodo_ids': [],
+                'metodo_ids_pdf': [],
             }
             orden.append(clave)
         bancos_por_clave[clave]['metodo_ids'].append(metodo.id)
+        if metodo.moneda == 'VES' and not metodo.es_efectivo:
+            bancos_por_clave[clave]['metodo_ids_pdf'].append(metodo.id)
     return [bancos_por_clave[clave] for clave in orden]
 
 
@@ -1169,99 +1172,16 @@ def flujo_bancario_mensual(anio, mes, banco_clave):
     desde = date(anio, mes, 1)
     hasta = date(anio, mes, calendar.monthrange(anio, mes)[1])
 
-    entradas_usd = {}
-    entradas_bs = {}
-
-    for pago in (
-        VGPago.objects
-        .filter(fecha_pago__date__gte=desde, fecha_pago__date__lte=hasta, estado='completado', metodo_pago_id__in=metodo_ids)
-        .exclude(metodo_pago__es_punto_venta=True, lote_pos__isnull=False)
-        .select_related('metodo_pago', 'nota_entrega', 'factura')
+    entradas_usd, salidas_usd = {}, {}
+    entradas_bs, salidas_bs = {}, {}
+    for tipo, por_dia, por_dia_bs in (
+        ('entrada', entradas_usd, entradas_bs), ('salida', salidas_usd, salidas_bs),
     ):
-        # timezone.localtime(...).date(), NUNCA .date() a secas — fecha_pago
-        # se guarda en UTC internamente (USE_TZ=True); en America/Caracas
-        # (UTC-4) un pago de la noche cae en la fecha UTC del dia SIGUIENTE,
-        # lo que desalineaba esta tabla (agrupada aca en Python) contra
-        # detalle_flujo_bancario_dia, que filtra por fecha_pago__date=fecha
-        # y ese lookup del ORM SI convierte a hora local solo.
-        dia = timezone.localtime(pago.fecha_pago).date()
-        entradas_usd[dia] = entradas_usd.get(dia, Decimal('0')) + pago.monto
-        monto_bs = monto_bs_pago(pago) if pago.metodo_pago.moneda == 'VES' else None
-        if monto_bs is not None:
-            entradas_bs[dia] = entradas_bs.get(dia, Decimal('0')) + monto_bs
-
-    # Un metodo POS no entra al banco el dia de la venta sino cuando se acredita
-    # el lote: se muestra el dia de la ACREDITACION, no el del cobro.
-    for lote in (
-        VGLotePOS.objects
-        .filter(estado='acreditado', fecha_abono_real__gte=desde, fecha_abono_real__lte=hasta, metodo_pago_id__in=metodo_ids, metodo_pago__es_punto_venta=True)
-    ):
-        dia = lote.fecha_abono_real
-        entradas_usd[dia] = entradas_usd.get(dia, Decimal('0')) + lote.monto_bruto_usd
-        entradas_bs[dia] = entradas_bs.get(dia, Decimal('0')) + lote.monto_bruto_sistema_bs
-
-    for ingreso in (
-        VGIngresoExtra.objects
-        .filter(fecha_creacion__date__gte=desde, fecha_creacion__date__lte=hasta, metodo_pago_id__in=metodo_ids)
-        .exclude(metodo_pago__es_punto_venta=True, lote_pos__isnull=False)
-        .select_related('metodo_pago')
-    ):
-        dia = timezone.localtime(ingreso.fecha_creacion).date()
-        entradas_usd[dia] = entradas_usd.get(dia, Decimal('0')) + ingreso.monto
-        tasa_ingreso = ingreso.tasa_cambio_referencia or tasa_para_fecha(dia)
-        monto_bs = _monto_bs_historico(ingreso.monto, ingreso.metodo_pago.moneda, tasa_ingreso)
-        if monto_bs is not None:
-            entradas_bs[dia] = entradas_bs.get(dia, Decimal('0')) + monto_bs
-
-    salidas_usd = {}
-    salidas_bs = {}
-
-    # Los gastos y las compras se agrupan por la fecha REAL de cada abono
-    # (fecha_abono) — la que el analista elige al registrar el pago, y puede
-    # ser bien distinta de cuando de verdad se tipeo en el sistema (fecha_pago,
-    # automatica): es comun cargar pagos de dias atras de una sola vez. Usar
-    # fecha_pago aca hacia que esas salidas aparecieran en el dia en que se
-    # tipearon, no en el dia en que de verdad salio la plata.
-    for abono in (
-        VGAbonoGasto.objects
-        .filter(
-            fecha_abono__gte=desde, fecha_abono__lte=hasta, metodo_pago_id__in=metodo_ids,
-            gasto__inhabilitado=False,
-        )
-        .select_related('metodo_pago', 'gasto')
-    ):
-        dia = abono.fecha_abono
-        salidas_usd[dia] = salidas_usd.get(dia, Decimal('0')) + abono.monto
-        tasa_abono = abono.tasa_cambio_referencia or tasa_para_fecha(dia)
-        monto_bs = _monto_bs_historico(abono.monto, abono.metodo_pago.moneda, tasa_abono)
-        if monto_bs is not None:
-            salidas_bs[dia] = salidas_bs.get(dia, Decimal('0')) + monto_bs
-
-    # Una compra se puede pagar en varios abonos parciales en fechas
-    # distintas, y cada uno sale del banco el dia de SU fecha_abono. Agrupar
-    # por fecha_factura (un solo dia) juntaria todos los abonos de una misma
-    # compra en un solo dia, aunque hayan salido del banco en dias distintos.
-    for abono in (
-        VGAbonoCompra.objects
-        .filter(fecha_abono__gte=desde, fecha_abono__lte=hasta, metodo_pago_id__in=metodo_ids)
-        .exclude(compra__estado='cancelado')
-        .select_related('metodo_pago', 'compra')
-    ):
-        dia = abono.fecha_abono
-        salidas_usd[dia] = salidas_usd.get(dia, Decimal('0')) + abono.monto
-        tasa_abono = abono.tasa_cambio_referencia or tasa_para_fecha(dia)
-        monto_bs = _monto_bs_historico(abono.monto, abono.metodo_pago.moneda, tasa_abono)
-        if monto_bs is not None:
-            salidas_bs[dia] = salidas_bs.get(dia, Decimal('0')) + monto_bs
-
-    for tipo, registros in _movimientos_adelantos(desde, hasta):
-        por_dia = entradas_usd if tipo == 'entrada' else salidas_usd
-        por_dia_bs = entradas_bs if tipo == 'entrada' else salidas_bs
-        for registro in registros.filter(metodo_pago_id__in=metodo_ids):
-            dia = registro.fecha_pago
-            por_dia[dia] = por_dia.get(dia, Decimal('0')) + registro.monto
-            if registro.moneda == 'VES':
-                por_dia_bs[dia] = por_dia_bs.get(dia, Decimal('0')) + registro.importe
+        for movimiento in _movimientos_flujo_bancario(desde, hasta, metodo_ids, tipo):
+            dia = movimiento['fecha']
+            por_dia[dia] = por_dia.get(dia, Decimal('0')) + movimiento['monto']
+            if movimiento['monto_bs'] is not None:
+                por_dia_bs[dia] = por_dia_bs.get(dia, Decimal('0')) + movimiento['monto_bs']
 
     dias = []
     total_entrada = Decimal('0')
@@ -1292,42 +1212,31 @@ def flujo_bancario_mensual(anio, mes, banco_clave):
 
 
 def detalle_flujo_bancario_dia(fecha, banco_clave, tipo):
-    """
-    Movimientos individuales de `tipo` ('entrada'|'salida') en `fecha`, para
-    los metodos agrupados bajo `banco_clave` — el detalle detras de una
-    celda de flujo_bancario_mensual, para cuando el analista hace click en
-    el total de un dia puntual y quiere ver de que se compuso.
+    """Movimientos de una cuenta agrupados por el día real de la transacción."""
+    metodo_ids, _ = _metodo_ids_de_banco(banco_clave)
+    return _movimientos_flujo_bancario(fecha, fecha, metodo_ids, tipo) if metodo_ids else []
 
-    'entrada': cada VGPago completado trae su origen (nota de entrega,
-    factura, o el flujo historico de "mesero cobra directo" ligado
-    directo a un VGPedido), mas cada VGIngresoExtra (propina/pago extra).
-    'salida': cada VGAbonoGasto (con el nombre del gasto) y cada
-    VGAbonoCompra (con el proveedor de la compra), del dia de su fecha_abono
-    (la fecha real del pago, nunca cuando se tipeo en el sistema) — ver
-    flujo_bancario_mensual.
 
-    Cada fila trae tambien `monto_bs`: el equivalente en bolivares que de
-    verdad se cobro/pago, calculado con LA TASA CONGELADA de ese registro
-    puntual (nunca la tasa vigente hoy) — mismo criterio y misma cadena de
-    prioridad que totales_pagos_por_metodo/detalle_ventas_rango (tasa propia
-    del registro, si no la del documento asociado, si no la vigente en
-    `fecha`). None si el metodo no es en bolivares, o si ningun de esas tasas
-    se pudo resolver.
-    """
-    metodo_ids, _nombre_banco = _metodo_ids_de_banco(banco_clave)
-    if not metodo_ids:
-        return []
+def _fecha_hora_flujo(fecha, registrado):
+    if registrado and registrado.date() == fecha:
+        return registrado
+    return timezone.make_aware(datetime.combine(fecha, time.min), timezone.get_current_timezone())
 
+
+def _movimientos_flujo_bancario(desde, hasta, metodo_ids, tipo):
+    """Filas compartidas por el resumen, el detalle y la descarga en PDF."""
     _monto_bs = _monto_bs_historico
     movimientos = []
     if tipo == 'entrada':
         pagos = (
             VGPago.objects
-            .filter(fecha_pago__date=fecha, estado='completado', metodo_pago_id__in=metodo_ids)
+            .filter(fecha_pago__date__range=(desde, hasta), estado='completado', metodo_pago_id__in=metodo_ids)
             .exclude(metodo_pago__es_punto_venta=True, lote_pos__isnull=False)
             .select_related('metodo_pago', 'nota_entrega', 'factura')
         )
         for pago in pagos:
+            registrado = timezone.localtime(pago.fecha_pago)
+            fecha = registrado.date()
             if pago.nota_entrega_id:
                 origen = f"Nota de entrega {pago.nota_entrega.codigo}"
                 if pago.numero_cobro:
@@ -1347,6 +1256,8 @@ def detalle_flujo_bancario_dia(fecha, banco_clave, tipo):
             movimientos.append({
                 'id': pago.id,
                 'tipo_registro': 'pago',
+                'fecha': fecha,
+                'registrado_en': registrado,
                 'fecha_hora': pago.fecha_pago,
                 'nombre': origen,
                 'metodo_pago_nombre': pago.metodo_pago.nombre,
@@ -1357,14 +1268,17 @@ def detalle_flujo_bancario_dia(fecha, banco_clave, tipo):
 
         for lote in (
             VGLotePOS.objects
-            .filter(estado='acreditado', fecha_abono_real=fecha, metodo_pago_id__in=metodo_ids, metodo_pago__es_punto_venta=True)
+            .filter(estado='acreditado', fecha_abono_real__range=(desde, hasta), metodo_pago_id__in=metodo_ids, metodo_pago__es_punto_venta=True)
             .select_related('metodo_pago')
         ):
-            fecha_hora_abono = timezone.make_aware(datetime.combine(fecha, time.min), timezone.get_current_timezone())
+            fecha = lote.fecha_abono_real
+            registrado = timezone.localtime(lote.fecha_acreditacion) if lote.fecha_acreditacion else None
             movimientos.append({
                 'id': lote.id,
                 'tipo_registro': 'lote_pos',
-                'fecha_hora': fecha_hora_abono,
+                'fecha': fecha,
+                'registrado_en': registrado,
+                'fecha_hora': _fecha_hora_flujo(fecha, None),
                 'nombre': f"Lote POS #{lote.numero} acreditado",
                 'metodo_pago_nombre': lote.metodo_pago.nombre,
                 'monto': lote.monto_bruto_usd,
@@ -1374,10 +1288,12 @@ def detalle_flujo_bancario_dia(fecha, banco_clave, tipo):
 
         for ingreso in (
             VGIngresoExtra.objects
-            .filter(fecha_creacion__date=fecha, metodo_pago_id__in=metodo_ids)
+            .filter(fecha_creacion__date__range=(desde, hasta), metodo_pago_id__in=metodo_ids)
             .exclude(metodo_pago__es_punto_venta=True, lote_pos__isnull=False)
             .select_related('metodo_pago')
         ):
+            registrado = timezone.localtime(ingreso.fecha_creacion)
+            fecha = registrado.date()
             nombre = ingreso.get_tipo_display()
             if ingreso.descripcion:
                 nombre = f"{nombre} — {ingreso.descripcion}"
@@ -1385,6 +1301,8 @@ def detalle_flujo_bancario_dia(fecha, banco_clave, tipo):
             movimientos.append({
                 'id': ingreso.id,
                 'tipo_registro': 'ingreso_extra',
+                'fecha': fecha,
+                'registrado_en': registrado,
                 'fecha_hora': ingreso.fecha_creacion,
                 'nombre': nombre,
                 'metodo_pago_nombre': ingreso.metodo_pago.nombre,
@@ -1393,29 +1311,22 @@ def detalle_flujo_bancario_dia(fecha, banco_clave, tipo):
                 'referencia': '',
             })
     else:
-        # `fecha` aca es la fecha REAL del pago (fecha_abono), no fecha_pago (ver
-        # el docstring de flujo_bancario_mensual para el motivo). fecha_hora
-        # es la hora real en que se registro el abono si fue ese mismo dia; si
-        # se cargo despues (pago de un dia anterior), se arma a medianoche de
-        # `fecha` solo para poder ordenar/serializar junto a los demas
-        # movimientos.
-        fecha_hora_fija = timezone.make_aware(datetime.combine(fecha, time.min), timezone.get_current_timezone())
-
-        def _hora_del_abono(abono):
-            return abono.fecha_pago if timezone.localtime(abono.fecha_pago).date() == fecha else fecha_hora_fija
-
         for abono in (
             VGAbonoGasto.objects
-            .filter(fecha_abono=fecha, metodo_pago_id__in=metodo_ids, gasto__inhabilitado=False)
+            .filter(fecha_abono__range=(desde, hasta), metodo_pago_id__in=metodo_ids, gasto__inhabilitado=False)
             .select_related('metodo_pago', 'gasto')
         ):
+            fecha = abono.fecha_abono
+            registrado = timezone.localtime(abono.fecha_pago)
             tasa_abono = abono.tasa_cambio_referencia or tasa_para_fecha(fecha)
             movimientos.append({
                 'id': abono.id,
                 'tipo_registro': 'abono_gasto',
                 'documento_id': abono.gasto_id,
                 'documento_codigo': f"Gasto #{abono.gasto_id}",
-                'fecha_hora': _hora_del_abono(abono),
+                'fecha': fecha,
+                'registrado_en': registrado,
+                'fecha_hora': _fecha_hora_flujo(fecha, registrado),
                 'nombre': f"Gasto — {abono.gasto.descripcion}",
                 'metodo_pago_nombre': abono.metodo_pago.nombre,
                 'monto': abono.monto,
@@ -1424,17 +1335,21 @@ def detalle_flujo_bancario_dia(fecha, banco_clave, tipo):
             })
         for abono in (
             VGAbonoCompra.objects
-            .filter(fecha_abono=fecha, metodo_pago_id__in=metodo_ids)
+            .filter(fecha_abono__range=(desde, hasta), metodo_pago_id__in=metodo_ids)
             .exclude(compra__estado='cancelado')
             .select_related('metodo_pago', 'compra')
         ):
+            fecha = abono.fecha_abono
+            registrado = timezone.localtime(abono.fecha_pago)
             tasa_abono = abono.tasa_cambio_referencia or tasa_para_fecha(fecha)
             movimientos.append({
                 'id': abono.id,
                 'tipo_registro': 'abono_compra',
                 'documento_id': abono.compra_id,
                 'documento_codigo': f"Lote #{abono.compra_id}",
-                'fecha_hora': _hora_del_abono(abono),
+                'fecha': fecha,
+                'registrado_en': registrado,
+                'fecha_hora': _fecha_hora_flujo(fecha, registrado),
                 'nombre': f"Compra — {abono.compra.proveedor_nombre}",
                 'metodo_pago_nombre': abono.metodo_pago.nombre,
                 'monto': abono.monto,
@@ -1442,7 +1357,7 @@ def detalle_flujo_bancario_dia(fecha, banco_clave, tipo):
                 'referencia': abono.referencia,
             })
 
-    registros = dict(_movimientos_adelantos(fecha, fecha))[tipo]
+    registros = dict(_movimientos_adelantos(desde, hasta))[tipo]
     registros = registros.filter(metodo_pago_id__in=metodo_ids).select_related('metodo_pago')
     if tipo == 'entrada':
         registros = registros.select_related('adelanto')
@@ -1456,8 +1371,9 @@ def detalle_flujo_bancario_dia(fecha, banco_clave, tipo):
             'tipo_registro': 'reintegro_adelanto' if reintegro else 'adelanto_compra',
             'documento_id': adelanto.pk,
             'documento_codigo': f'Adelanto #{adelanto.pk}',
-            'fecha_hora': registrado if registrado.date() == fecha else
-            timezone.make_aware(datetime.combine(fecha, time.min), timezone.get_current_timezone()),
+            'fecha': registro.fecha_pago,
+            'registrado_en': registrado,
+            'fecha_hora': _fecha_hora_flujo(registro.fecha_pago, registrado),
             'nombre': f'{etiqueta}: {adelanto.proveedor_nombre}',
             'metodo_pago_nombre': registro.metodo_pago.nombre,
             'monto': registro.monto,
@@ -1467,3 +1383,50 @@ def detalle_flujo_bancario_dia(fecha, banco_clave, tipo):
 
     movimientos.sort(key=lambda item: item['fecha_hora'])
     return movimientos
+
+
+def flujo_bancario_rango(desde, hasta, metodo_ids):
+    """Detalle en bolívares, incluyendo los traspasos entre cuentas propias."""
+    movimientos = []
+    totales = {}
+    for tipo, lado, contraparte, preposicion in (
+        ('entrada', 'destino', 'origen', 'desde'),
+        ('salida', 'origen', 'destino', 'hacia'),
+    ):
+        filas = _movimientos_flujo_bancario(desde, hasta, metodo_ids, tipo)
+        transferencias = VGTransferenciaCuenta.objects.filter(
+            fecha__range=(desde, hasta), **{f'cuenta_{lado}_id__in': metodo_ids},
+        ).select_related('cuenta_origen', 'cuenta_destino')
+        for transferencia in transferencias:
+            cuenta = getattr(transferencia, f'cuenta_{lado}')
+            otra_cuenta = getattr(transferencia, f'cuenta_{contraparte}')
+            filas.append({
+                'fecha': transferencia.fecha,
+                'registrado_en': timezone.localtime(transferencia.fecha_creacion),
+                'metodo_pago_nombre': cuenta.nombre,
+                'nombre': f'Transferencia {preposicion} {otra_cuenta.nombre}',
+                'monto_bs': getattr(transferencia, f'monto_{lado}')
+                if getattr(transferencia, f'moneda_{lado}') == 'VES' else None,
+                'referencia': transferencia.referencia or transferencia.concepto,
+            })
+        movimientos.extend({**fila, 'tipo': tipo} for fila in filas)
+        montos = [fila['monto_bs'] for fila in filas]
+        totales[tipo] = sum(montos, Decimal('0')) if None not in montos else None
+
+    movimientos.sort(key=lambda fila: (fila['fecha'], fila['registrado_en'] is None, fila['registrado_en']))
+
+    def saldo_en(fecha):
+        cuentas, _ = disponibilidad_por_cuenta(fecha)
+        saldos = [cuenta['saldo_disponible_bs'] for cuenta in cuentas if cuenta['id'] in metodo_ids]
+        if len(saldos) == len(metodo_ids) and None not in saldos:
+            return sum(saldos, Decimal('0'))
+        return None
+
+    entrada, salida = totales['entrada'], totales['salida']
+    return {
+        'movimientos': movimientos,
+        **totales,
+        'neto': entrada - salida if entrada is not None and salida is not None else None,
+        'saldo_inicial': saldo_en(desde - timedelta(days=1)) if desde > date.min else Decimal('0'),
+        'saldo_final': saldo_en(hasta),
+    }

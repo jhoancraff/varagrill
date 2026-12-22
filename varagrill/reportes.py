@@ -7,12 +7,14 @@ import calendar
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 
-from django.db.models import Sum
+from django.db.models import Q, Sum
 from django.utils import timezone
 
 from .lotes_pos import monto_bs_pago
 from .models import (
     VGAbonoCompra,
+    VGAdelantoCompra,
+    VGReintegroAdelantoCompra,
     VGAbonoGasto,
     VGCierreCaja,
     VGConsignacionCaja,
@@ -441,6 +443,18 @@ def gastos_efectivo_dia(fecha):
     return total or Decimal('0')
 
 
+def _movimientos_adelantos(fecha_inicio=None, fecha_fin=None):
+    adelantos = VGAdelantoCompra.objects.exclude(estado='anulado')
+    reintegros = VGReintegroAdelantoCompra.objects.all()
+    if fecha_inicio is not None:
+        adelantos = adelantos.filter(fecha_pago__gte=fecha_inicio)
+        reintegros = reintegros.filter(fecha_pago__gte=fecha_inicio)
+    if fecha_fin is not None:
+        adelantos = adelantos.filter(fecha_pago__lte=fecha_fin)
+        reintegros = reintegros.filter(fecha_pago__lte=fecha_fin)
+    return (('salida', adelantos), ('entrada', reintegros))
+
+
 def efectivo_esperado_dia(fecha):
     """
     Efectivo fisico que deberia haber en caja al final de `fecha`: lo cobrado en efectivo
@@ -462,7 +476,13 @@ def efectivo_esperado_dia(fecha):
         .aggregate(total=Sum('monto'))
         .get('total')
     ) or Decimal('0')
-    return ingresos + ingresos_extra - gastos_efectivo_dia(fecha)
+    efecto_adelantos = sum(
+        (1 if tipo == 'entrada' else -1) * (
+            movimientos.filter(metodo_pago__es_efectivo=True).aggregate(total=Sum('monto'))['total'] or Decimal('0')
+        )
+        for tipo, movimientos in _movimientos_adelantos(fecha, fecha)
+    )
+    return ingresos + ingresos_extra - gastos_efectivo_dia(fecha) + efecto_adelantos
 
 
 def efectivo_esperado_por_moneda(fecha):
@@ -515,6 +535,15 @@ def efectivo_esperado_por_moneda(fecha):
         else:
             usd -= abono.monto
             gastos_usd += abono.monto
+
+    for tipo, movimientos in _movimientos_adelantos(fecha, fecha):
+        signo = 1 if tipo == 'entrada' else -1
+        for movimiento in movimientos.filter(metodo_pago__es_efectivo=True):
+            if movimiento.moneda == 'VES':
+                bs += signo * movimiento.importe
+                bs_en_usd += signo * movimiento.monto
+            else:
+                usd += signo * movimiento.monto
 
     return {
         'usd': usd,
@@ -907,6 +936,18 @@ def disponibilidad_por_cuenta(fecha):
     compras_por_metodo = _totales_por_metodo(
         VGAbonoCompra.objects.filter(fecha_abono__lte=fecha).exclude(compra__estado='cancelado')
     )
+    for tipo, movimientos in _movimientos_adelantos(fecha_fin=fecha):
+        signo = 1 if tipo == 'entrada' else -1
+        totales = ingresos_extra_por_metodo if tipo == 'entrada' else compras_por_metodo
+        por_metodo = movimientos.values('metodo_pago_id').annotate(
+            total_usd=Sum('monto'), total_bs=Sum('importe', filter=Q(moneda='VES')),
+        )
+        for fila in por_metodo:
+            metodo_id = fila['metodo_pago_id']
+            totales[metodo_id] = totales.get(metodo_id, Decimal('0')) + fila['total_usd']
+            if fila['total_bs'] is not None:
+                saldo_bs_por_metodo[metodo_id] = saldo_bs_por_metodo.get(metodo_id, Decimal('0')) + signo * fila['total_bs']
+
     consignado_acumulado = (
         VGConsignacionCaja.objects
         .filter(fecha__lte=fecha)
@@ -1213,6 +1254,15 @@ def flujo_bancario_mensual(anio, mes, banco_clave):
         if monto_bs is not None:
             salidas_bs[dia] = salidas_bs.get(dia, Decimal('0')) + monto_bs
 
+    for tipo, registros in _movimientos_adelantos(desde, hasta):
+        por_dia = entradas_usd if tipo == 'entrada' else salidas_usd
+        por_dia_bs = entradas_bs if tipo == 'entrada' else salidas_bs
+        for registro in registros.filter(metodo_pago_id__in=metodo_ids):
+            dia = registro.fecha_pago
+            por_dia[dia] = por_dia.get(dia, Decimal('0')) + registro.monto
+            if registro.moneda == 'VES':
+                por_dia_bs[dia] = por_dia_bs.get(dia, Decimal('0')) + registro.importe
+
     dias = []
     total_entrada = Decimal('0')
     total_salida = Decimal('0')
@@ -1391,6 +1441,29 @@ def detalle_flujo_bancario_dia(fecha, banco_clave, tipo):
                 'monto_bs': _monto_bs(abono.monto, abono.metodo_pago.moneda, tasa_abono),
                 'referencia': abono.referencia,
             })
+
+    registros = dict(_movimientos_adelantos(fecha, fecha))[tipo]
+    registros = registros.filter(metodo_pago_id__in=metodo_ids).select_related('metodo_pago')
+    if tipo == 'entrada':
+        registros = registros.select_related('adelanto')
+    for registro in registros:
+        reintegro = tipo == 'entrada'
+        adelanto = registro.adelanto if reintegro else registro
+        etiqueta = 'Reintegro de adelanto' if reintegro else 'Adelanto a proveedor'
+        registrado = timezone.localtime(registro.fecha_creacion)
+        movimientos.append({
+            'id': registro.pk,
+            'tipo_registro': 'reintegro_adelanto' if reintegro else 'adelanto_compra',
+            'documento_id': adelanto.pk,
+            'documento_codigo': f'Adelanto #{adelanto.pk}',
+            'fecha_hora': registrado if registrado.date() == fecha else
+            timezone.make_aware(datetime.combine(fecha, time.min), timezone.get_current_timezone()),
+            'nombre': f'{etiqueta}: {adelanto.proveedor_nombre}',
+            'metodo_pago_nombre': registro.metodo_pago.nombre,
+            'monto': registro.monto,
+            'monto_bs': registro.importe if registro.moneda == 'VES' else None,
+            'referencia': registro.referencia,
+        })
 
     movimientos.sort(key=lambda item: item['fecha_hora'])
     return movimientos

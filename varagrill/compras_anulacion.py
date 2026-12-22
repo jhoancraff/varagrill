@@ -33,6 +33,7 @@ from django.db import transaction
 from django.db.models import Q
 from django.utils import timezone
 
+from . import adelantos_compra
 from . import conciliacion_bancaria as motor
 from .gastos_inhabilitacion import MOTIVO_MINIMO, _bs_texto, _efecto_cuentas, _fecha_texto, _serializar_efecto
 from .models import (
@@ -216,6 +217,14 @@ def evaluar(compra):
             'detalle': [],
         })
 
+    adelanto = getattr(compra, 'adelanto_aplicado', None)
+    if adelanto:
+        advertencias.append({
+            'codigo': 'libera_adelanto',
+            'mensaje': f'El adelanto #{adelanto.pk} queda disponible para otra factura. Se conserva su salida de dinero.',
+            'detalle': [],
+        })
+
     notas_vigentes = compra.notas_credito.filter(estado='vigente').count()
     if notas_vigentes:
         advertencias.append({
@@ -327,6 +336,7 @@ def aplicar(compra_id, motivo, aceptadas, usuario):
                         pass
 
         total, saldo, estado_pago = compra.total, compra.saldo_pendiente, compra.estado_pago
+        adelantos_compra.liberar(compra, usuario)
         compra.estado = 'cancelado'
         compra.actualizado_por = usuario
         compra.save(update_fields=['estado', 'actualizado_por', 'fecha_actualizacion'])

@@ -69,6 +69,7 @@ import EstadoResultadosPage from './EstadoResultadosPage';
 import HistorialFacturasPage from './HistorialFacturasPage';
 import AnalystDatosFiscalesPage from './AnalystDatosFiscalesPage';
 import AnalystComprasPage from './AnalystComprasPage';
+import AnalystAdelantosCompraPage from './AnalystAdelantosCompraPage';
 import AnalystMargenGananciaPage from './AnalystMargenGananciaPage';
 import AnalystMargenGananciaDetalladoPage from './AnalystMargenGananciaDetalladoPage';
 import AnalystMovimientoInventarioPage from './AnalystMovimientoInventarioPage';
@@ -1284,6 +1285,8 @@ function WelcomeScreen({ name, role, isAdmin, isOwner, onBack }) {
             isMobile={isMobile}
             onBack={goBackView}
           />
+        ) : activeView === 'admin-compras-adelantos' ? (
+          <AnalystAdelantosCompraPage isMobile={isMobile} onBack={goBackView} />
         ) : activeView === 'admin-compras' ? (
           <AnalystComprasPage
             isMobile={isMobile}

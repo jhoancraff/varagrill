@@ -44,6 +44,8 @@ from .contabilidad import (
 )
 from .restaurant import (
     VGAbonoCompra,
+    VGAdelantoCompra,
+    VGReintegroAdelantoCompra,
     VGAjusteInventario,
     VGAjustePedido,
     VGCategoriaIngrediente,
@@ -90,6 +92,8 @@ from .restaurant import (
 
 __all__ = [
     "VGAbonoCompra",
+    "VGAdelantoCompra",
+    "VGReintegroAdelantoCompra",
     "VGAbonoGasto",
     "VGAjusteInventario",
     "VGAjustePedido",

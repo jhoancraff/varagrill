@@ -97,6 +97,7 @@ from varagrill.ajustes_inventario_views import (
     admin_ajuste_inventario_view,
     admin_cierre_inventario_view,
 )
+from varagrill.adelantos_compra_views import adelantos_compra_view
 from varagrill.compras_views import (
     admin_compra_borrador_agregar_view,
     admin_compra_borrador_confirmar_view,
@@ -217,6 +218,8 @@ urlpatterns = [
     path('api/admin/catalogo/', admin_catalog_view, name='admin-catalog'),
     path('api/admin/catalogo/importar/', admin_ingredientes_import_view, name='admin-catalog-import'),
     path('api/admin/catalogo/importar-simple/', admin_ingredientes_bulk_create_view, name='admin-catalog-bulk-create'),
+    path('api/admin/compras/adelantos/', adelantos_compra_view, name='admin-adelantos-compra'),
+    path('api/admin/compras/adelantos/<int:adelanto_id>/', adelantos_compra_view, name='admin-adelanto-compra'),
     path('api/admin/compras/', admin_compras_view, name='admin-compras'),
     path('api/admin/compras/<int:compra_id>/', compra_detail_view, name='admin-compra-detail'),
     path('api/admin/compras/<int:compra_id>/abonos/', compra_abono_view, name='admin-compra-abono'),

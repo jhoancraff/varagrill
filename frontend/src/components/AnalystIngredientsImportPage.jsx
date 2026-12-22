@@ -1,5 +1,6 @@
 import { useMemo, useRef, useState } from 'react';
 import ConfirmModal from './ConfirmModal';
+import SelectorAdelantoCompra, { evaluarAdelanto, montoAdelanto, nuevaSeleccionAdelanto } from './SelectorAdelantoCompra';
 import Toast from './Toast';
 import useToast from '../hooks/useToast';
 import useConfirmacionesFecha from '../hooks/useConfirmacionesFecha';
@@ -17,7 +18,7 @@ const ACCION_LABELS = {
 const SELECTABLE_ACCIONES = new Set(['nuevo', 'actualizar']);
 
 // fecha_factura: el dia en que de verdad se hizo la compra (hoy por defecto; se puede cambiar si se cargo con atraso).
-const nuevoLote = () => ({ proveedor_nombre: '', numero_factura_proveedor: '', fecha_factura: hoyIso() });
+const nuevoLote = () => ({ proveedor_nombre: '', numero_factura_proveedor: '', fecha_factura: hoyIso(), adelanto: nuevaSeleccionAdelanto() });
 
 function toNumeroOrNull(value) {
   if (value === '' || value === null || value === undefined) {
@@ -103,6 +104,7 @@ function AnalystIngredientsImportPage({ isMobile, onBack }) {
   const handleFileChange = (event) => {
     const selected = event.target.files && event.target.files[0] ? event.target.files[0] : null;
     setFile(selected);
+    setLote((actual) => ({ ...actual, adelanto: nuevaSeleccionAdelanto() }));
     setRows(null);
     setSummary(null);
     setMontoFactura('');
@@ -153,6 +155,10 @@ function AnalystIngredientsImportPage({ isMobile, onBack }) {
 
   const { confirmarFecha, modales } = useConfirmacionesFecha();
 
+  const conAdelanto = lote.adelanto.opcion === 'si';
+  const proveedorCompra = conAdelanto ? (lote.adelanto.proveedor?.nombre || '') : lote.proveedor_nombre;
+  const aplicacion = evaluarAdelanto(lote.adelanto, montoFacturaMoneda, montoFacturaTrim);
+
   const handleConfirmClick = async () => {
     const items = (rows || []).filter((row) => row.selected);
     if (items.length === 0) {
@@ -166,6 +172,10 @@ function AnalystIngredientsImportPage({ isMobile, onBack }) {
       return;
     }
 
+    if (aplicacion.error) {
+      showError(aplicacion.error);
+      return;
+    }
     if (!lote.fecha_factura) {
       showError('Elige la fecha de la compra.');
       return;
@@ -195,9 +205,10 @@ function AnalystIngredientsImportPage({ isMobile, onBack }) {
         body: JSON.stringify({
           action: 'confirm',
           items,
-          proveedor_nombre: lote.proveedor_nombre,
+          proveedor_nombre: proveedorCompra,
           numero_factura_proveedor: lote.numero_factura_proveedor,
           fecha_factura: lote.fecha_factura,
+          ...aplicacion.payload,
           ...(montoFacturaMoneda === 'VES' ? { factura_total_bs: montoFacturaTrim } : { factura_total_usd: montoFacturaTrim }),
         }),
       });
@@ -245,10 +256,11 @@ function AnalystIngredientsImportPage({ isMobile, onBack }) {
         <div style={sectionTitleStyle}>Datos del lote (de dónde viene esta carga)</div>
         <div style={loteFormStyle(isMobile)}>
           <input
-            value={lote.proveedor_nombre}
+            value={proveedorCompra}
             onChange={(event) => setLote((current) => ({ ...current, proveedor_nombre: event.target.value }))}
             style={editInputStyle}
-            placeholder="Proveedor"
+            placeholder={conAdelanto ? "Elige el proveedor del adelanto" : "Proveedor"}
+            readOnly={conAdelanto}
           />
           <input
             value={lote.numero_factura_proveedor}
@@ -442,63 +454,72 @@ function AnalystIngredientsImportPage({ isMobile, onBack }) {
               })}
             </div>
           </div>
-
-          <div style={totalEstimadoBoxStyle}>
-            <div style={{ color: 'var(--vg-f-c8bbbb)', fontSize: 12.5, textTransform: 'uppercase', letterSpacing: '0.05em', fontWeight: 800 }}>
-              Total a pagar por esta factura (obligatorio)
-            </div>
-
-            <div style={compararBsRowStyle(isMobile)}>
-              <div style={monedaToggleStyle}>
-                <button
-                  type="button"
-                  onClick={() => setMontoFacturaMoneda('USD')}
-                  style={monedaToggleButtonStyle(montoFacturaMoneda === 'USD')}
-                >
-                  Dólares ($)
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setMontoFacturaMoneda('VES')}
-                  style={monedaToggleButtonStyle(montoFacturaMoneda === 'VES')}
-                >
-                  Bolívares (Bs)
-                </button>
-              </div>
-              <input
-                type="text"
-                inputMode="decimal"
-                value={formatearConMiles(montoFactura)}
-                onChange={handleMontoFacturaChange}
-                style={{ ...editInputStyle, maxWidth: 220 }}
-                placeholder={montoFacturaMoneda === 'VES' ? 'Total de la factura en Bs' : 'Total de la factura en $'}
-                required
-              />
-            </div>
-          </div>
-
-          <div style={confirmRowStyle(isMobile)}>
-            <div style={{ color: 'var(--vg-f-c8bbbb)', fontSize: 13 }}>{selectedCount} fila(s) seleccionada(s) para importar</div>
-            <button
-              type="button"
-              onClick={handleConfirmClick}
-              style={primaryButtonStyle}
-              disabled={confirming || selectedCount === 0}
-            >
-              {confirming ? 'Importando...' : 'Confirmar importación'}
-            </button>
-          </div>
         </section>
+      ) : null}
+
+      {rows && rows.length > 0 ? (
+        <>
+          <SelectorAdelantoCompra seleccion={lote.adelanto}
+            moneda={montoFacturaMoneda} total={montoFacturaTrim} inputStyle={editInputStyle}
+            onChange={(adelanto) => setLote((actual) => ({ ...actual, adelanto }))} />
+          <section style={panelStyle}>
+            <div style={sectionTitleStyle}>Confirmar importación</div>
+            <div style={totalEstimadoBoxStyle}>
+              <div style={{ color: 'var(--vg-f-c8bbbb)', fontSize: 12.5, textTransform: 'uppercase', letterSpacing: '0.05em', fontWeight: 800 }}>
+                Total a pagar por esta factura (obligatorio)
+              </div>
+
+              <div style={compararBsRowStyle(isMobile)}>
+                <div style={monedaToggleStyle}>
+                  <button
+                    type="button"
+                    onClick={() => setMontoFacturaMoneda('USD')}
+                    style={monedaToggleButtonStyle(montoFacturaMoneda === 'USD')}
+                  >
+                    Dólares ($)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setMontoFacturaMoneda('VES')}
+                    style={monedaToggleButtonStyle(montoFacturaMoneda === 'VES')}
+                  >
+                    Bolívares (Bs)
+                  </button>
+                </div>
+                <input
+                  type="text"
+                  inputMode="decimal"
+                  value={formatearConMiles(montoFactura)}
+                  onChange={handleMontoFacturaChange}
+                  style={{ ...editInputStyle, maxWidth: 220 }}
+                  placeholder={montoFacturaMoneda === 'VES' ? 'Total de la factura en Bs' : 'Total de la factura en $'}
+                  required
+                />
+              </div>
+            </div>
+
+            <div style={confirmRowStyle(isMobile)}>
+              <div style={{ color: 'var(--vg-f-c8bbbb)', fontSize: 13 }}>{selectedCount} fila(s) seleccionada(s) para importar</div>
+              <button
+                type="button"
+                onClick={handleConfirmClick}
+                style={primaryButtonStyle}
+                disabled={confirming || selectedCount === 0}
+              >
+                {confirming ? 'Importando...' : 'Confirmar importación'}
+              </button>
+            </div>
+          </section>
+        </>
       ) : null}
 
       <ConfirmModal
         open={confirmModalOpen}
         title="Confirmar importación"
         message={
-          `Vas a registrar esta factura por ${montoFacturaMoneda === 'VES' ? 'Bs' : '$'} `
-          + `${montoFacturaNum !== null ? montoFacturaNum.toFixed(2) : montoFacturaTrim} como la deuda con el `
-          + 'proveedor (cuenta por pagar). Esto no recalcula nada por líneas: quedará exactamente ese monto. '
-          + '¿Confirmas que es correcto?'
+          'Factura por ' + montoAdelanto(montoFacturaTrim, montoFacturaMoneda)
+          + '. Saldo pendiente ' + (aplicacion.saldo || montoAdelanto(montoFacturaTrim, montoFacturaMoneda))
+          + '. ¿Confirmas el registro?'
         }
         confirmLabel="Sí, confirmar importación"
         cancelLabel="Revisar de nuevo"
@@ -520,7 +541,10 @@ function AnalystIngredientsImportPage({ isMobile, onBack }) {
           </div>
           {summary.compra_total ? (
             <div style={{ color: 'var(--vg-f-ffcf7d)', fontWeight: 800, fontSize: 16 }}>
-              Total de la factura a pagar: ${Number(summary.compra_total).toFixed(2)}
+              {summary.compra?.adelanto && 'Adelanto #' + summary.compra.adelanto.id + ' aplicado · '}
+              {'Saldo pendiente '}
+              {summary.compra?.moneda_origen === 'VES' ? montoAdelanto(summary.compra.saldo_pendiente_bs, 'VES')
+                : montoAdelanto(summary.compra?.saldo_pendiente ?? summary.compra_total, 'USD')}
             </div>
           ) : null}
           {summary.errores && summary.errores.length > 0 ? (

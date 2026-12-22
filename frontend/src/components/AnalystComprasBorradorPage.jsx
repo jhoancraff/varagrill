@@ -1,16 +1,17 @@
 import { useEffect, useMemo, useState } from 'react';
 import ConfirmModal from './ConfirmModal';
+import SelectorAdelantoCompra, { evaluarAdelanto, montoAdelanto, nuevaSeleccionAdelanto } from './SelectorAdelantoCompra';
 import Toast from './Toast';
 import UnsavedChangesModal from './UnsavedChangesModal';
 import useToast from '../hooks/useToast';
 import useUnsavedChangesGuard from '../hooks/useUnsavedChangesGuard';
 import useConfirmacionesFecha from '../hooks/useConfirmacionesFecha';
-import { formatearFecha, hoyIso } from '../utils/fechas';
+import { hoyIso } from '../utils/fechas';
 import { guardarSugeridos, leerSugeridos, limpiarSugeridos } from '../utils/comprasSugeridas';
 
 const emptyItemForm = { nombre: '', unidad: 'g', cantidad: '', precio_total: '' };
 // fecha_factura: el dia en que de verdad se hizo la compra (hoy por defecto; se puede cambiar si se cargo con atraso).
-const nuevoLote = () => ({ proveedor_nombre: '', numero_factura_proveedor: '', total_a_pagar: '', fecha_factura: hoyIso() });
+const nuevoLote = () => ({ proveedor_nombre: '', numero_factura_proveedor: '', total_a_pagar: '', fecha_factura: hoyIso(), adelanto: nuevaSeleccionAdelanto() });
 
 function toNumeroOrNull(value) {
   if (value === '' || value === null || value === undefined) {
@@ -225,6 +226,7 @@ function AnalystComprasBorradorPage({ desdeInicio, isMobile, onBack }) {
         throw new Error(data.message || 'No se pudo descartar el borrador.');
       }
       setBorrador(data.borrador);
+      setLote((actual) => ({ ...actual, adelanto: nuevaSeleccionAdelanto() }));
       setSummary(null);
     } catch (error) {
       showError(error.message || 'No se pudo descartar el borrador.');
@@ -237,15 +239,23 @@ function AnalystComprasBorradorPage({ desdeInicio, isMobile, onBack }) {
   const totalAPagarNum = toNumeroOrNull(totalAPagarTrim);
   const totalAPagarValido = totalAPagarTrim !== '' && totalAPagarNum !== null && totalAPagarNum >= 0;
 
+  const conAdelanto = lote.adelanto.opcion === 'si';
+  const proveedorCompra = conAdelanto ? (lote.adelanto.proveedor?.nombre || '') : lote.proveedor_nombre;
+  const aplicacion = evaluarAdelanto(lote.adelanto, monedaTotal, totalAPagarTrim);
+
   const handleConfirmClick = async (event) => {
     event.preventDefault();
-    if (!lote.proveedor_nombre.trim()) {
+    if (!conAdelanto && !proveedorCompra.trim()) {
       showError('El proveedor es obligatorio para confirmar la carga.');
       return;
     }
     if (!totalAPagarValido) {
       hideToast();
       showMontoError('Debes agregar un monto para el total a pagar (usa 0 si es una cortesía sin costo).');
+      return;
+    }
+    if (aplicacion.error) {
+      showError(aplicacion.error);
       return;
     }
     if (!lote.fecha_factura) {
@@ -262,7 +272,7 @@ function AnalystComprasBorradorPage({ desdeInicio, isMobile, onBack }) {
   const handleConfirmSubmit = async () => {
     setConfirming(true);
     try {
-      const { total_a_pagar, ...resto } = lote;
+      const { numero_factura_proveedor, fecha_factura, total_a_pagar } = lote;
       const totalField = monedaTotal === 'VES'
         ? { total_a_pagar_bs: total_a_pagar }
         : { total_a_pagar };
@@ -270,7 +280,7 @@ function AnalystComprasBorradorPage({ desdeInicio, isMobile, onBack }) {
         method: 'POST',
         credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ...resto, ...totalField }),
+        body: JSON.stringify({ proveedor_nombre: proveedorCompra, numero_factura_proveedor, fecha_factura, ...totalField, ...aplicacion.payload }),
       });
       const data = await response.json();
       if (!response.ok || !data.ok) {
@@ -481,59 +491,66 @@ function AnalystComprasBorradorPage({ desdeInicio, isMobile, onBack }) {
           </section>
 
           {hasItems ? (
-            <section style={panelStyle}>
-              <div style={sectionTitleStyle}>Confirmar carga</div>
-              <form onSubmit={handleConfirmClick} style={loteFormStyle(isMobile)}>
-                <input
-                  value={lote.proveedor_nombre}
-                  onChange={(event) => setLote((c) => ({ ...c, proveedor_nombre: event.target.value }))}
-                  style={inputStyle}
-                  placeholder="Proveedor"
-                  required
-                />
-                <input
-                  value={lote.numero_factura_proveedor}
-                  onChange={(event) => setLote((c) => ({ ...c, numero_factura_proveedor: event.target.value }))}
-                  style={inputStyle}
-                  placeholder="Numero de factura (opcional)"
-                />
-                <label style={fieldStyle}>
-                  <span style={labelStyle}>Fecha de la compra</span>
+            <>
+              <SelectorAdelantoCompra seleccion={lote.adelanto}
+                moneda={monedaTotal} total={totalAPagarTrim} inputStyle={inputStyle}
+                onChange={(adelanto) => setLote((actual) => ({ ...actual, adelanto }))} />
+              <section style={panelStyle}>
+                <div style={sectionTitleStyle}>Confirmar carga</div>
+                <form id="confirmar-compra-manual" onSubmit={handleConfirmClick} style={loteFormStyle(isMobile)}>
                   <input
-                    type="date"
-                    value={lote.fecha_factura}
-                    max={hoyIso()}
-                    onChange={(event) => setLote((c) => ({ ...c, fecha_factura: event.target.value }))}
+                    value={proveedorCompra}
+                    onChange={(event) => setLote((c) => ({ ...c, proveedor_nombre: event.target.value }))}
                     style={inputStyle}
+                    placeholder={conAdelanto ? "Elige el proveedor del adelanto" : "Proveedor"}
+                    readOnly={conAdelanto}
                     required
                   />
-                </label>
-                <button type="submit" style={primaryButtonStyle} disabled={confirming}>
+                  <input
+                    value={lote.numero_factura_proveedor}
+                    onChange={(event) => setLote((c) => ({ ...c, numero_factura_proveedor: event.target.value }))}
+                    style={inputStyle}
+                    placeholder="Numero de factura (opcional)"
+                  />
+                  <label style={fieldStyle}>
+                    <span style={labelStyle}>Fecha de la compra</span>
+                    <input
+                      type="date"
+                      value={lote.fecha_factura}
+                      max={hoyIso()}
+                      onChange={(event) => setLote((c) => ({ ...c, fecha_factura: event.target.value }))}
+                      style={inputStyle}
+                      required
+                    />
+                  </label>
+                </form>
+                <div style={{ ...fieldStyle, maxWidth: 320 }}>
+                  <span style={labelStyle}>Total a pagar (cuenta por pagar) — obligatorio</span>
+                  <div style={monedaToggleStyle}>
+                    <button type="button" onClick={() => setMonedaTotal('USD')} style={monedaToggleButtonStyle(monedaTotal === 'USD')}>$</button>
+                    <button type="button" onClick={() => setMonedaTotal('VES')} style={monedaToggleButtonStyle(monedaTotal === 'VES')}>Bs</button>
+                  </div>
+                  <input
+                    type="number"
+                    form="confirmar-compra-manual"
+                    step="0.01"
+                    min="0"
+                    value={lote.total_a_pagar}
+                    onChange={(event) => setLote((c) => ({ ...c, total_a_pagar: event.target.value }))}
+                    style={inputStyle}
+                    placeholder={monedaTotal === 'VES' ? 'Total a pagar en Bs' : 'Total a pagar en $'}
+                    required
+                  />
+                </div>
+                <p style={hintStyle}>Suma de las líneas: ${borrador.total}</p>
+                <button type="submit" form="confirmar-compra-manual" style={primaryButtonStyle} disabled={confirming}>
                   {confirming ? 'Confirmando...' : 'Confirmar y generar cuenta por pagar'}
                 </button>
-              </form>
-              <div style={{ ...fieldStyle, maxWidth: 320 }}>
-                <span style={labelStyle}>Total a pagar (cuenta por pagar) — obligatorio</span>
-                <div style={monedaToggleStyle}>
-                  <button type="button" onClick={() => setMonedaTotal('USD')} style={monedaToggleButtonStyle(monedaTotal === 'USD')}>$</button>
-                  <button type="button" onClick={() => setMonedaTotal('VES')} style={monedaToggleButtonStyle(monedaTotal === 'VES')}>Bs</button>
-                </div>
-                <input
-                  type="number"
-                  step="0.01"
-                  min="0"
-                  value={lote.total_a_pagar}
-                  onChange={(event) => setLote((c) => ({ ...c, total_a_pagar: event.target.value }))}
-                  style={inputStyle}
-                  placeholder={monedaTotal === 'VES' ? 'Total a pagar en Bs' : 'Total a pagar en $'}
-                  required
-                />
-              </div>
-              <p style={hintStyle}>Suma de las líneas: ${borrador.total}</p>
-              <button type="button" onClick={handleDiscard} style={secondaryButtonStyle} disabled={discarding}>
-                {discarding ? 'Descartando...' : 'Descartar borrador'}
-              </button>
-            </section>
+                <button type="button" onClick={handleDiscard} style={secondaryButtonStyle} disabled={discarding}>
+                  {discarding ? 'Descartando...' : 'Descartar borrador'}
+                </button>
+              </section>
+            </>
           ) : null}
 
           {modales}
@@ -542,9 +559,9 @@ function AnalystComprasBorradorPage({ desdeInicio, isMobile, onBack }) {
             open={confirmModalOpen}
             title="Confirmar carga"
             message={
-              `Vas a registrar este lote del ${formatearFecha(lote.fecha_factura)} por ${monedaTotal === 'VES' ? 'Bs' : '$'} `
-              + `${totalAPagarNum !== null ? totalAPagarNum.toFixed(2) : totalAPagarTrim} como la deuda con el `
-              + 'proveedor (cuenta por pagar). ¿Confirmas que es correcto?'
+              'Factura por ' + montoAdelanto(totalAPagarTrim, monedaTotal)
+              + '. Saldo pendiente ' + (aplicacion.saldo || montoAdelanto(totalAPagarTrim, monedaTotal))
+              + '. ¿Confirmas el registro?'
             }
             confirmLabel="Sí, confirmar carga"
             cancelLabel="Revisar de nuevo"
@@ -557,8 +574,11 @@ function AnalystComprasBorradorPage({ desdeInicio, isMobile, onBack }) {
             <section style={panelStyle}>
               <div style={sectionTitleStyle}>Compra registrada</div>
               <p style={{ color: 'var(--vg-f-d2c3c3)', margin: 0 }}>
-                Lote #{summary.id} — {summary.proveedor_nombre} — Total ${summary.total}. Cuenta por pagar generada con
-                saldo pendiente de ${summary.saldo_pendiente}.
+                Lote #{summary.id} · {summary.proveedor_nombre}
+                {summary.adelanto && ' · Adelanto #' + summary.adelanto.id + ' aplicado'}
+                {' · Saldo pendiente '}
+                {summary.moneda_origen === 'VES' ? montoAdelanto(summary.saldo_pendiente_bs, 'VES')
+                  : montoAdelanto(summary.saldo_pendiente, 'USD')}
               </p>
             </section>
           ) : null}
@@ -599,7 +619,7 @@ const headStyle = { color: 'var(--vg-f-f0b4b4)', fontSize: 11.5, fontWeight: 800
 const cellStyle = { color: 'var(--vg-text-strong)', fontSize: 13, padding: '6px 2px', borderBottom: '1px solid rgba(var(--vg-ink), 0.06)' };
 const cellPrimaryStyle = { ...cellStyle, fontWeight: 700 };
 
-const loteFormStyle = (isMobile) => ({ display: 'grid', gridTemplateColumns: isMobile ? '1fr' : '1.4fr 1.4fr 1fr auto', gap: 10, alignItems: 'end' });
+const loteFormStyle = (isMobile) => ({ display: 'grid', gridTemplateColumns: isMobile ? '1fr' : '1.4fr 1.4fr 1fr', gap: 10, alignItems: 'end' });
 
 const primaryButtonStyle = { border: 'none', borderRadius: 999, padding: '10px 16px', background: 'linear-gradient(90deg, #bf1f1f 0%, var(--vg-accent-primary) 100%)', color: '#fff', fontWeight: 700, cursor: 'pointer' };
 const secondaryButtonStyle = { border: '1px solid rgba(var(--vg-ink), 0.14)', borderRadius: 999, padding: '10px 16px', background: 'rgba(var(--vg-ink), 0.04)', color: 'var(--vg-text-strong)', fontWeight: 700, cursor: 'pointer', width: 'fit-content' };

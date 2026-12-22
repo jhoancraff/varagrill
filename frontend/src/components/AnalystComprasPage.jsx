@@ -1,3 +1,4 @@
+import { montoAdelanto } from './SelectorAdelantoCompra';
 import { useEffect, useState } from 'react';
 
 function AnalystComprasPage({ isMobile, onBack }) {
@@ -75,6 +76,10 @@ function AnalystComprasPage({ isMobile, onBack }) {
                         Anulada el {new Date(compra.anulacion.fecha).toLocaleString('es-VE')} por {compra.anulacion.por || '—'}: {compra.anulacion.motivo}
                       </div>
                     ) : null}
+                    {compra.adelanto && <div style={lineaRowStyle}>
+                      <span>Adelanto aplicado #{compra.adelanto.id}</span>
+                      <span>{montoAdelanto(compra.adelanto.importe_aplicado, compra.adelanto.moneda_factura)}</span>
+                    </div>}
                     {(compra.detalles || []).length === 0 ? (
                       <div style={{ color: 'var(--vg-f-c8bbbb)', fontSize: 13 }}>Este lote no tiene ingredientes registrados.</div>
                     ) : (

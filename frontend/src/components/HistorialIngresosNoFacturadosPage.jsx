@@ -1,6 +1,7 @@
 import { Fragment, useCallback, useEffect, useState } from 'react';
 import { formatMontoDocumento } from '../utils/currency';
 import { RangoFechas } from './FiltroFechas';
+import AnularIngresoModal from './AnularIngresoModal';
 
 function todayIso() {
   const now = new Date();
@@ -38,6 +39,8 @@ function HistorialIngresosNoFacturadosPage({ isMobile, onBack }) {
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [anulando, setAnulando] = useState(null);
+  const [aviso, setAviso] = useState('');
 
   useEffect(() => {
     fetch('/api/admin/metodos-pago/', { credentials: 'include', cache: 'no-store' })
@@ -129,6 +132,7 @@ function HistorialIngresosNoFacturadosPage({ isMobile, onBack }) {
         </div>
       </form>
 
+      {aviso ? <div role="status" style={noticeStyle}>{aviso}</div> : null}
       {loading ? <div style={emptyStyle}>Cargando...</div> : null}
       {!loading && error ? <div style={noticeStyle}>{error}</div> : null}
 
@@ -136,7 +140,7 @@ function HistorialIngresosNoFacturadosPage({ isMobile, onBack }) {
         <section style={panelStyle}>
           <div style={resumenStyle}>
             <span><strong>{data.total}</strong> ingreso(s) encontrado(s)</span>
-            <span>Suma en USD: <strong>${formatMonto(data.total_usd)}</strong></span>
+            <span>Total vigente en USD: <strong>${formatMonto(data.total_usd)}</strong></span>
           </div>
 
           {ingresos.length === 0 ? (
@@ -157,7 +161,14 @@ function HistorialIngresosNoFacturadosPage({ isMobile, onBack }) {
                       {formatMontoDocumento(ingreso.monto, ingreso.moneda, ingreso.tasa_cambio_referencia)}
                     </div>
                     <div style={cellStyle}>{ingreso.descripcion || '—'}</div>
-                    <div style={cellStyle}>{ingreso.registrado_por || '—'}</div>
+                    <div style={cellStyle}>
+                      {ingreso.registrado_por || '—'}
+                      {!ingreso.anulado_en && <button type="button" className="no-print" style={limpiarButtonStyle} onClick={() => { setAviso(''); setAnulando(ingreso); }}>Anular ingreso</button>}
+                      {ingreso.anulado_en && <strong>Anulado</strong>}
+                    </div>
+                    {ingreso.anulado_en && <div style={{ ...cellStyle, gridColumn: '1 / -1', fontSize: 13 }}>
+                      Autorizado por {ingreso.anulado_por} · Solicitado por {ingreso.anulacion_solicitada_por} · {formatFechaHora(ingreso.anulado_en)} · Motivo: {ingreso.motivo_anulacion}
+                    </div>}
                   </Fragment>
                 ))}
               </div>
@@ -165,6 +176,11 @@ function HistorialIngresosNoFacturadosPage({ isMobile, onBack }) {
           )}
         </section>
       ) : null}
+      {anulando && <AnularIngresoModal ingreso={anulando} onClose={() => setAnulando(null)} onAnulado={() => {
+        setAnulando(null);
+        setAviso('Ingreso anulado. La autorización quedó auditada.');
+        buscar(filtros);
+      }} />}
     </section>
   );
 }

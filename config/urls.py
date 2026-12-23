@@ -23,6 +23,7 @@ from django.http import Http404
 from django.urls import path, re_path
 from django.views.static import serve
 
+from varagrill.ingresos_anulacion import anular_ingreso_parcial_view
 from varagrill.dashboard import dashboard_view
 from varagrill.api_views import (
     LoginView,
@@ -337,6 +338,7 @@ urlpatterns = [
     path('api/admin/transferencias-cuentas/', admin_transferencias_cuentas_view, name='admin-transferencias-cuentas'),
     path('api/admin/reportes/ingresos-no-facturados/', admin_ingresos_no_facturados_view, name='admin-reporte-ingresos-no-facturados'),
     path('api/metodos-pago/', metodos_pago_activos_view, name='metodos-pago-activos'),
+    path('api/contabilidad/ingresos-extra/<int:ingreso_id>/anular/', anular_ingreso_parcial_view, name='ingreso-parcial-anular'),
     path('api/contabilidad/ingresos-extra/', ingresos_extra_view, name='ingresos-extra'),
     path('api/promociones/', promociones_activas_view, name='promociones-activas'),
     path('api/recomendaciones-chef/', recomendaciones_chef_activas_view, name='recomendaciones-chef-activas'),

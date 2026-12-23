@@ -13,7 +13,7 @@ from types import SimpleNamespace
 from django.db import transaction
 from django.db.models import Q
 from django.utils import timezone
-from django.views.decorators.csrf import csrf_exempt
+from django.views.decorators.csrf import csrf_exempt, ensure_csrf_cookie
 
 from .api_views import (
     _costo_con_margen_detalle,
@@ -126,6 +126,10 @@ def _serialize_ingreso_extra(ingreso):
         'lote_pos_numero': ingreso.lote_pos.numero if ingreso.lote_pos_id else None,
         'registrado_por': ingreso.creado_por.get_full_name() or ingreso.creado_por.username if ingreso.creado_por else '',
         'fecha_creacion': ingreso.fecha_creacion.isoformat(),
+        'anulado_en': ingreso.anulado_en.isoformat() if ingreso.anulado_en else None,
+        'anulado_por': ingreso.anulado_por.get_username() if ingreso.anulado_por_id else None,
+        'anulacion_solicitada_por': ingreso.anulacion_solicitada_por.get_username() if ingreso.anulacion_solicitada_por_id else None,
+        'motivo_anulacion': ingreso.motivo_anulacion,
     }
 
 
@@ -234,6 +238,7 @@ def ingresos_extra_view(request):
     }, status=201)
 
 
+@ensure_csrf_cookie
 def admin_ingresos_no_facturados_view(request):
     """
     Historial de "ingresos no facturados" (ver VGIngresoExtra.TIPOS) creados
@@ -259,7 +264,7 @@ def admin_ingresos_no_facturados_view(request):
     ingresos = (
         VGIngresoExtra.objects
         .filter(tipo='ingreso_no_facturado', fecha_creacion__date__gte=desde, fecha_creacion__date__lte=hasta)
-        .select_related('metodo_pago', 'creado_por')
+        .select_related('metodo_pago', 'creado_por', 'anulado_por', 'anulacion_solicitada_por')
         .order_by('-fecha_creacion')
     )
 
@@ -271,7 +276,7 @@ def admin_ingresos_no_facturados_view(request):
             return _auth_response({'ok': False, 'message': 'Cuenta invalida.'}, status=400)
 
     ingresos = list(ingresos)
-    total_usd = sum((ingreso.monto for ingreso in ingresos), Decimal('0'))
+    total_usd = sum((ingreso.monto for ingreso in ingresos if not ingreso.anulado_en), Decimal('0'))
 
     return _auth_response({
         'ok': True,
@@ -803,7 +808,7 @@ def reporte_cuadre_caja_view(request):
         # tipo == 'ingreso_extra'
         try:
             ingreso = VGIngresoExtra.objects.select_related('metodo_pago', 'lote_pos').get(
-                pk=registro_id, fecha_creacion__date=fecha,
+                pk=registro_id, fecha_creacion__date=fecha, anulado_en__isnull=True,
             )
         except VGIngresoExtra.DoesNotExist:
             return _auth_response({'ok': False, 'message': 'El registro no existe en esta fecha.'}, status=404)

@@ -320,7 +320,7 @@ def _cargar_pool(cuenta, desde, hasta, es_credito):
                 f'Transferencia entre cuentas: {t.concepto}', texto=t.concepto,
                 extra={'referencia_original': t.referencia},
             ))
-        for i in VGIngresoExtra.objects.filter(
+        for i in VGIngresoExtra.objects.filter(anulado_en__isnull=True).filter(
             metodo_pago_id__in=ids_sin_efectivo, fecha_creacion__date__range=(desde, hasta),
         ).exclude(metodo_pago__es_punto_venta=True, lote_pos__isnull=False).select_related('metodo_pago'):
             monto = _bs(i.monto, i.tasa_cambio_referencia)
@@ -464,7 +464,15 @@ def _exigir_cuenta_manual_vigente(origen_id):
         raise AccionInvalida('Este movimiento de cuenta manual fue anulado o ya no existe.')
 
 
+def _exigir_ingreso_vigente(origen_id):
+    ingreso = VGIngresoExtra.objects.select_for_update().filter(pk=origen_id).first()
+    if ingreso is None or ingreso.anulado_en:
+        raise AccionInvalida('El ingreso fue anulado o ya no existe.')
+
+
 def _guardar_vinculo(mov, candidato, ev, estado, usuario, metodo=None, nota=None):
+    if candidato.tipo == 'ingreso_extra':
+        _exigir_ingreso_vigente(candidato.id)
     if candidato.tipo == 'cuenta_manual':
         _exigir_cuenta_manual_vigente(candidato.id)
     return VGConciliacionMovimiento.objects.update_or_create(
@@ -749,6 +757,8 @@ def confirmar_vinculo(vinculo, usuario):
     _exigir_dia_abierto(mov)
     try:
         with transaction.atomic():
+            if vinculo.origen_tipo == 'ingreso_extra':
+                _exigir_ingreso_vigente(vinculo.origen_id)
             if vinculo.origen_tipo == 'cuenta_manual':
                 _exigir_cuenta_manual_vigente(vinculo.origen_id)
             vinculo.estado = 'confirmado'

@@ -198,6 +198,11 @@ class VGIngresoExtra(VGAuditoria):
     a un lote POS, separados de los pagos de la venta. Pago extra requiere la
     nota de entrega que originó el excedente; propina puede asociarse si se conoce.
     """
+    anulado_en = models.DateTimeField(null=True, blank=True)
+    anulado_por = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, null=True, blank=True, related_name='+')
+    anulacion_solicitada_por = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, null=True, blank=True, related_name='+')
+    motivo_anulacion = models.CharField(max_length=500, blank=True)
+
     TIPOS = [
         ("propina", "Propina"),
         ("pago_extra", "Pago extra"),

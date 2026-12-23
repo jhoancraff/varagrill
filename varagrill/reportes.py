@@ -457,7 +457,7 @@ def _movimientos_adelantos(fecha_inicio=None, fecha_fin=None):
 
 
 def _movimientos_cuentas_manuales(fecha_inicio=None, fecha_fin=None):
-    movimientos = VGMovimientoCuentaManual.objects.all()
+    movimientos = VGMovimientoCuentaManual.objects.filter(anulado_en__isnull=True, cuenta__anulado_en__isnull=True)
     if fecha_inicio is not None:
         movimientos = movimientos.filter(fecha_pago__gte=fecha_inicio)
     if fecha_fin is not None:

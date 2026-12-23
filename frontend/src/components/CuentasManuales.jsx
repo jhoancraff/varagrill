@@ -68,7 +68,7 @@ function CuentaMovimiento({ metodos, datos, onChange, monedaDeuda, desembolso = 
   );
 }
 
-export default function CuentasManuales({ direccion, isMobile, inicialmenteAbierto = false, solicitudCreacion = 0, selectorReporte }) {
+export default function CuentasManuales({ direccion, isMobile, inicialmenteAbierto = false, solicitudCreacion = 0, selectorReporte, cuentaInicialId = null }) {
   const cobrar = direccion === 'cobrar';
   const titulo = `Nueva cuenta por ${direccion}`;
   const { toast, showSuccess, hideToast } = useToast();
@@ -77,7 +77,8 @@ export default function CuentasManuales({ direccion, isMobile, inicialmenteAbier
   const [pagina, setPagina] = useState(1);
   const [busqueda, setBusqueda] = useState('');
   const [filtro, setFiltro] = useState('');
-  const [estado, setEstado] = useState('pendiente');
+  const [estado, setEstado] = useState(cuentaInicialId ? '' : 'pendiente');
+  const [cuentaLocalizada, setCuentaLocalizada] = useState(cuentaInicialId);
   const [resultado, setResultado] = useState(null);
   const [revision, setRevision] = useState(0);
   const [cargando, setCargando] = useState(true);
@@ -89,11 +90,21 @@ export default function CuentasManuales({ direccion, isMobile, inicialmenteAbier
   const [abono, setAbono] = useState(null);
   const [errorAbono, setErrorAbono] = useState('');
   const [guardandoAbono, setGuardandoAbono] = useState(false);
+  const [anulacion, setAnulacion] = useState(null);
+  const [guardandoAnulacion, setGuardandoAnulacion] = useState(false);
+  const [errorAnulacion, setErrorAnulacion] = useState('');
   const esPrestamo = form?.tipo === 'prestamo_empleado';
   const abonoNomina = abono?.tipo === 'descuento_nomina';
 
   useEffect(() => {
+    setCuentaLocalizada(cuentaInicialId);
+    setEstado(cuentaInicialId ? '' : 'pendiente');
+    setPagina(1);
+  }, [cuentaInicialId]);
+
+  useEffect(() => {
     if (solicitudCreacion) {
+      setCuentaLocalizada(null);
       hideToast();
       setErrorForm('');
       setForm(camposIniciales());
@@ -122,12 +133,13 @@ export default function CuentasManuales({ direccion, isMobile, inicialmenteAbier
     setCargando(true);
     setErrorLista('');
     const query = new URLSearchParams({ pagina, q: filtro, estado });
+    if (cuentaLocalizada) query.set('cuenta_id', cuentaLocalizada);
     solicitar(`${url}?${query}`, { signal: controller.signal })
       .then((data) => { if (!controller.signal.aborted) setResultado(data); })
       .catch((error) => { if (!controller.signal.aborted) setErrorLista(error.message); })
       .finally(() => { if (!controller.signal.aborted) setCargando(false); });
     return () => controller.abort();
-  }, [url, pagina, filtro, estado, revision]);
+  }, [url, pagina, filtro, estado, revision, cuentaLocalizada]);
 
   const actualizar = (campo, valor) => setForm((actual) => ({ ...actual, [campo]: valor }));
   const guardar = async (event) => {
@@ -175,6 +187,25 @@ export default function CuentasManuales({ direccion, isMobile, inicialmenteAbier
   const cerrarCreacion = () => {
     setErrorForm('');
     setForm(null);
+  };
+
+  const guardarAnulacion = async (event) => {
+    event.preventDefault();
+    setGuardandoAnulacion(true);
+    setErrorAnulacion('');
+    const { cuenta, movimiento, motivo } = anulacion;
+    try {
+      await enviar(`${url}${cuenta.id}/${movimiento ? `abonos/${movimiento.id}/` : ''}anular/`, { motivo });
+      setAnulacion(null);
+      setPagina(1);
+      setEstado(movimiento ? 'pendiente' : 'anulado');
+      setRevision((actual) => actual + 1);
+      showSuccess(movimiento ? 'Abono anulado. Saldo actualizado.' : 'Cuenta anulada. Historial conservado.');
+    } catch (error) {
+      setErrorAnulacion(error.message);
+    } finally {
+      setGuardandoAnulacion(false);
+    }
   };
 
   const formularioCreacion = form && (
@@ -248,7 +279,16 @@ export default function CuentasManuales({ direccion, isMobile, inicialmenteAbier
 
   return (
       <>
+        {cuentaLocalizada && (
+          <div className="cc-header-acciones" role="status">
+            <span style={metadatos}>Cuenta general seleccionada desde el resumen.</span>
+            <button type="button" className="cc-boton" onClick={() => {
+              setCuentaLocalizada(null); setBusqueda(''); setFiltro(''); setPagina(1); setEstado('pendiente');
+            }}>Ver todas las cuentas</button>
+          </div>
+        )}
         <CuentasPorCobrarListado
+          cuentaEnfocada={cuentaLocalizada}
           direccion={direccion} selectorReporte={selectorReporte} estado={estado} onEstado={(valor) => {
             setPagina(1);
             setEstado(valor);
@@ -256,6 +296,11 @@ export default function CuentasManuales({ direccion, isMobile, inicialmenteAbier
           busqueda={busqueda} onBusqueda={setBusqueda} resultado={resultado}
           cargando={cargando} error={errorLista} formatear={moneda}
           onReintentar={() => setRevision((actual) => actual + 1)}
+          onAnular={(cuenta, movimiento) => {
+            hideToast();
+            setErrorAnulacion('');
+            setAnulacion({ cuenta, movimiento, motivo: '' });
+          }}
           onAbono={(cuenta) => {
             hideToast();
             setErrorAbono('');
@@ -316,7 +361,31 @@ export default function CuentasManuales({ direccion, isMobile, inicialmenteAbier
             </form>
           </CuentaDrawer>
         )}
-        {!form && !abono && toast && createPortal(<Toast toast={toast} onClose={hideToast} position="bottom-right" />, document.body)}
+        {anulacion && (
+          <CuentaDrawer titulo={anulacion.movimiento ? 'Anular abono' : 'Anular cuenta'} ocupado={guardandoAnulacion}
+            contexto={anulacion.cuenta.nombre} onCerrar={() => setAnulacion(null)}>
+            <form className="cc-drawer-form" onSubmit={guardarAnulacion} aria-label="Confirmar anulación">
+              <p style={metadatos}>
+                {anulacion.movimiento
+                  ? `Se anulará el abono de ${moneda(anulacion.movimiento.importe, anulacion.movimiento.moneda)} y se restituirá su importe aplicado al saldo de la deuda.`
+                  : 'La cuenta dejará de formar parte de las deudas vigentes. Se conservarán sus datos y su historial.'}
+              </p>
+              {anulacion.movimiento && <p style={metadatos}>Esto corrige el registro en el sistema; no ejecuta una transferencia bancaria.</p>}
+              <label style={etiqueta}>Motivo de anulación
+                <textarea data-cc-foco required maxLength={500} rows={3} style={control}
+                  value={anulacion.motivo} onChange={(event) => setAnulacion({ ...anulacion, motivo: event.target.value })} />
+              </label>
+              {errorAnulacion && <div role="alert" style={errorStyle}>{errorAnulacion}</div>}
+              <div className="cc-drawer-acciones">
+                <button type="button" className="cc-boton" disabled={guardandoAnulacion} onClick={() => setAnulacion(null)}>Cancelar</button>
+                <button type="submit" className="cc-boton cc-boton--primario" disabled={guardandoAnulacion || !anulacion.motivo.trim()}>
+                  {guardandoAnulacion ? 'Anulando…' : 'Confirmar anulación'}
+                </button>
+              </div>
+            </form>
+          </CuentaDrawer>
+        )}
+        {!form && !abono && !anulacion && toast && createPortal(<Toast toast={toast} onClose={hideToast} position="bottom-right" />, document.body)}
       </>
     );
 }

@@ -99,7 +99,7 @@ from varagrill.ajustes_inventario_views import (
     admin_cierre_inventario_view,
 )
 from varagrill.adelantos_compra_views import adelantos_compra_view
-from varagrill.cuentas_manuales_views import cuenta_manual_abono_view, cuentas_manuales_view
+from varagrill.cuentas_manuales_views import cuenta_manual_abono_view, cuenta_manual_anular_view, cuentas_manuales_view
 from varagrill.compras_views import (
     admin_compra_borrador_agregar_view,
     admin_compra_borrador_confirmar_view,
@@ -247,6 +247,8 @@ urlpatterns = [
     path('api/admin/inventario/cierre/', admin_cierre_inventario_view, name='admin-cierre-inventario'),
     path('api/cuentas-por-pagar/', cuentas_por_pagar_view, name='cuentas-por-pagar'),
     path('api/cuentas-por-pagar/manuales/', cuentas_manuales_view, {'direccion': 'pagar'}, name='cuentas-manuales-por-pagar'),
+    path('api/cuentas-por-pagar/manuales/<int:cuenta_id>/anular/', cuenta_manual_anular_view, {'direccion': 'pagar'}, name='cuenta-manual-pagar-anular'),
+    path('api/cuentas-por-pagar/manuales/<int:cuenta_id>/abonos/<int:movimiento_id>/anular/', cuenta_manual_anular_view, {'direccion': 'pagar'}, name='cuenta-manual-pagar-abono-anular'),
     path('api/cuentas-por-pagar/manuales/<int:cuenta_id>/abonos/', cuenta_manual_abono_view, {'direccion': 'pagar'}, name='cuenta-manual-pagar-abono'),
     path('api/admin/correcciones-fecha/', admin_correcciones_fecha_view, name='admin-correcciones-fecha'),
     path('api/admin/gastos/', admin_gastos_view, name='admin-gastos'),
@@ -379,6 +381,8 @@ urlpatterns = [
     path('api/notas-entrega/<int:nota_id>/abonos/<int:pago_id>/reimprimir/', nota_entrega_cobro_reimprimir_view, name='nota-entrega-cobro-reimprimir'),
     path('api/cuentas-por-cobrar/', cuentas_por_cobrar_view, name='cuentas-por-cobrar'),
     path('api/cuentas-por-cobrar/manuales/', cuentas_manuales_view, {'direccion': 'cobrar'}, name='cuentas-manuales-por-cobrar'),
+    path('api/cuentas-por-cobrar/manuales/<int:cuenta_id>/anular/', cuenta_manual_anular_view, {'direccion': 'cobrar'}, name='cuenta-manual-cobrar-anular'),
+    path('api/cuentas-por-cobrar/manuales/<int:cuenta_id>/abonos/<int:movimiento_id>/anular/', cuenta_manual_anular_view, {'direccion': 'cobrar'}, name='cuenta-manual-cobrar-abono-anular'),
     path('api/cuentas-por-cobrar/manuales/<int:cuenta_id>/abonos/', cuenta_manual_abono_view, name='cuenta-manual-abono'),
     path('api/devoluciones/', devolucion_crear_view, name='devolucion-crear'),
     path('api/notas-credito/', notas_credito_view, name='notas-credito'),

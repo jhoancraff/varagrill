@@ -1,8 +1,8 @@
-import { Fragment, useState } from 'react';
+import { Fragment, useEffect, useState } from 'react';
 import { formatearFecha } from '../utils/fechas';
 import './CuentasPorCobrar.css';
 
-const ESTADOS = [['', 'Todos'], ['pendiente', 'Pendientes'], ['pagado', 'Saldados']];
+const ESTADOS = [['', 'Todos'], ['pendiente', 'Pendientes'], ['pagado', 'Saldados'], ['anulado', 'Anuladas']];
 const MOVIMIENTOS = { abono: 'Abono', desembolso: 'Desembolso', descuento_nomina: 'Descuento de nómina' };
 
 function Resumen({ datos, formatear, direccion }) {
@@ -27,13 +27,22 @@ function Resumen({ datos, formatear, direccion }) {
   );
 }
 
-function Historial({ movimientos, monedaCuenta, formatear }) {
+function Anulacion({ registro }) {
+  return registro.anulado_en && (
+    <small className="cc-auditoria-anulacion">
+      Anulado por {registro.anulado_por || 'usuario registrado'} · {new Date(registro.anulado_en).toLocaleString('es-VE')}
+      <br />Motivo: {registro.motivo_anulacion}
+    </small>
+  );
+}
+
+function Historial({ movimientos, monedaCuenta, formatear, onAnular }) {
   return movimientos.length ? (
     <ul className="cc-historial">
       {movimientos.map((movimiento) => (
         <li key={movimiento.id}>
           <span>
-            <strong>{MOVIMIENTOS[movimiento.tipo]}</strong>
+            <strong>{MOVIMIENTOS[movimiento.tipo]}{movimiento.anulado_en ? ' · Anulado' : ''}</strong>
             <small>
               {[formatearFecha(movimiento.fecha), movimiento.metodo_pago,
                 movimiento.referencia && `Ref. #${movimiento.referencia}`,
@@ -45,7 +54,13 @@ function Historial({ movimientos, monedaCuenta, formatear }) {
             {movimiento.moneda !== monedaCuenta && (
               <small>{movimiento.tipo === 'abono' ? 'Aplicado' : 'Capital'} {formatear(movimiento.importe_aplicado, monedaCuenta)}</small>
             )}
+            {onAnular && !movimiento.anulado_en && movimiento.tipo === 'abono' && (
+              <button type="button" className="cc-boton cc-boton--anular"
+                aria-label={`Anular abono ${movimiento.referencia || `#${movimiento.id}`}`}
+                onClick={() => onAnular(movimiento)}>Anular abono</button>
+            )}
           </span>
+          <Anulacion registro={movimiento} />
         </li>
       ))}
     </ul>
@@ -54,9 +69,10 @@ function Historial({ movimientos, monedaCuenta, formatear }) {
 
 export default function CuentasPorCobrarListado({
   direccion = 'cobrar', selectorReporte, estado, onEstado, busqueda, onBusqueda, resultado,
-  cargando, error, onReintentar, onAbono, formatear, children,
+  cargando, error, onReintentar, onAbono, onAnular, formatear, children, cuentaEnfocada = null,
 }) {
   const [expandida, setExpandida] = useState(null);
+  useEffect(() => setExpandida(cuentaEnfocada), [cuentaEnfocada]);
   const cuentas = resultado?.cuentas || [];
 
   return (
@@ -90,7 +106,7 @@ export default function CuentasPorCobrarListado({
           </div>
         ) : !cargando && cuentas.length === 0 ? (
           <div className="cc-mensaje" role="status">
-            <strong>{busqueda.trim() ? 'No encontramos coincidencias' : estado === 'pagado' ? 'Todavía no hay cuentas saldadas' : estado === 'pendiente' ? 'No hay cuentas pendientes' : 'Todavía no hay cuentas manuales'}</strong>
+            <strong>{busqueda.trim() ? 'No encontramos coincidencias' : estado === 'anulado' ? 'No hay cuentas anuladas' : estado === 'pagado' ? 'Todavía no hay cuentas saldadas' : estado === 'pendiente' ? 'No hay cuentas pendientes' : 'Todavía no hay cuentas manuales'}</strong>
             {busqueda.trim() && <button type="button" className="cc-boton" onClick={() => onBusqueda('')}>Limpiar búsqueda</button>}
           </div>
         ) : (
@@ -112,6 +128,8 @@ export default function CuentasPorCobrarListado({
               )) : cuentas.map((cuenta) => {
                 const saldo = cuenta.saldo_pendiente ?? cuenta.monto;
                 const pagado = cuenta.estado === 'pagado' || Number(saldo) <= 0;
+                const anulada = cuenta.estado === 'anulado';
+                const puedeAnular = cuenta.tipo === 'general' && !anulada && onAnular;
                 const abierta = expandida === cuenta.id;
                 const historialId = `cc-historial-${cuenta.id}`;
                 const tipo = cuenta.tipo === 'prestamo_empleado' ? 'Préstamo a empleado' : 'Cuenta general';
@@ -131,10 +149,10 @@ export default function CuentasPorCobrarListado({
                         {formatear(saldo, cuenta.moneda)}
                       </td>
                       <td className="cc-estado" role="cell">
-                        <span className={`cc-insignia${pagado ? ' cc-insignia--pagado' : ''}`}>{pagado ? 'Pagado' : 'Pendiente'}</span>
+                        <span className={`cc-insignia${anulada ? ' cc-insignia--anulado' : pagado ? ' cc-insignia--pagado' : ''}`}>{anulada ? 'Anulada' : pagado ? 'Pagado' : 'Pendiente'}</span>
                       </td>
                       <td className="cc-acciones" role="cell">
-                        {!pagado && <button type="button" className="cc-boton cc-boton--abono"
+                        {!anulada && !pagado && <button type="button" className="cc-boton cc-boton--abono"
                           onClick={() => onAbono(cuenta)}>Registrar abono</button>}
                         <button type="button" className="cc-chevron"
                           aria-label={`Historial de desembolsos y abonos de ${cuenta.nombre}`}
@@ -149,7 +167,18 @@ export default function CuentasPorCobrarListado({
                       <tr className="cc-fila-historial" role="row" id={historialId}>
                         <td colSpan={5} role="cell">
                           <h4>Historial de desembolsos y abonos</h4>
-                          <Historial movimientos={cuenta.movimientos || []} monedaCuenta={cuenta.moneda} formatear={formatear} />
+                          <Historial movimientos={cuenta.movimientos || []} monedaCuenta={cuenta.moneda} formatear={formatear}
+                            onAnular={puedeAnular ? (movimiento) => onAnular(cuenta, movimiento) : undefined} />
+                          <Anulacion registro={cuenta} />
+                          {puedeAnular && (
+                            <div className="cc-anular-cuenta">
+                              <button type="button" className="cc-boton cc-boton--anular"
+                                onClick={() => onAnular(cuenta)}>Anular cuenta</button>
+                              {(cuenta.movimientos || []).some((m) => !m.anulado_en) && (
+                                <small>Primero anula los abonos vigentes para poder anular la cuenta.</small>
+                              )}
+                            </div>
+                          )}
                         </td>
                       </tr>
                     )}

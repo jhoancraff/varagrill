@@ -4,14 +4,17 @@ from uuid import UUID
 
 from django.core.paginator import Paginator
 from django.db import transaction
-from django.db.models import Count, DecimalField, F, OuterRef, Prefetch, Q, Subquery, Sum, Value
-from django.db.models.functions import Coalesce, Lower
+from django.db.models import Count, Prefetch, Q, Sum, Value
+from django.db.models.functions import Lower
 from django.views.decorators.csrf import ensure_csrf_cookie
+from django.utils import timezone
 
 from . import fechas_registro
 from .adelantos_compra import CENTAVO, PRECISION_TASA, PRECISION_USD, decimal_positivo
 from .auth_helpers import _auth_response, _is_admin_user
-from .models import VGCuentaManual, VGMetodoPago, VGMovimientoCuentaManual
+from .conciliacion_bancaria import _refrescar_estado
+from .cuentas_manuales import cuentas_con_saldo
+from .models import VGConciliacionMovimiento, VGCuentaManual, VGMetodoPago, VGMovimientoCuentaManual
 from .reportes import tasa_para_fecha
 from .tasa_cambio import tasa_cambio_para_registro
 
@@ -21,16 +24,27 @@ class MovimientoBloqueado(ValueError):
 
 
 def _saldo(cuenta):
+    if cuenta.anulado_en:
+        return Decimal('0.00')
     return cuenta.monto - sum(
-        (m.importe_aplicado for m in cuenta.movimientos.all() if m.tipo in VGMovimientoCuentaManual.TIPOS_APLICADOS),
+        (m.importe_aplicado for m in cuenta.movimientos.all() if m.tipo in VGMovimientoCuentaManual.TIPOS_APLICADOS and not m.anulado_en),
         Decimal('0'),
     )
+
+
+def _auditoria_anulacion(registro):
+    return {
+        'anulado_en': registro.anulado_en.isoformat() if registro.anulado_en else None,
+        'anulado_por': registro.anulado_por.get_username() if registro.anulado_por_id else None,
+        'motivo_anulacion': registro.motivo_anulacion,
+    }
 
 
 def _serializar(cuenta):
     saldo = _saldo(cuenta)
     return {
         'id': cuenta.pk,
+        **_auditoria_anulacion(cuenta),
         'tipo': cuenta.tipo,
         'nombre': cuenta.nombre,
         'motivo': cuenta.motivo,
@@ -39,8 +53,9 @@ def _serializar(cuenta):
         'moneda': cuenta.moneda,
         'monto': str(cuenta.monto),
         'saldo_pendiente': str(saldo),
-        'estado': 'pagado' if saldo == 0 else 'pendiente',
+        'estado': 'anulado' if cuenta.anulado_en else 'pagado' if saldo == 0 else 'pendiente',
         'movimientos': [{
+            **_auditoria_anulacion(m),
             'id': m.pk, 'tipo': m.tipo, 'fecha': m.fecha_pago.isoformat(), 'referencia': m.referencia,
             'metodo_pago': m.metodo_pago.nombre if m.metodo_pago_id else None,
             'moneda': m.moneda, 'importe': str(m.importe),
@@ -126,24 +141,25 @@ def cuentas_manuales_view(request, direccion):
     if not _is_admin_user(request.user):
         return _auth_response({'ok': False, 'message': 'No tienes permiso para gestionar estas cuentas.'}, status=401)
 
-    cuentas = VGCuentaManual.objects.filter(direccion=direccion)
+    cuentas = VGCuentaManual.objects.filter(direccion=direccion).select_related('anulado_por')
     if request.method == 'GET':
         cuentas = cuentas.prefetch_related(Prefetch(
-            'movimientos', queryset=VGMovimientoCuentaManual.objects.select_related('metodo_pago'),
+            'movimientos', queryset=VGMovimientoCuentaManual.objects.select_related('metodo_pago', 'anulado_por'),
         ))
         buscar = request.GET.get('q', '').strip().replace('\0', '')[:150]
         if buscar:
             cuentas = cuentas.filter(
                 Q(nombre__icontains=buscar) | Q(referencia__icontains=buscar) | Q(motivo__icontains=buscar),
             )
+        cuenta_id = request.GET.get('cuenta_id')
+        if cuenta_id is not None:
+            if not cuenta_id.isdecimal() or len(cuenta_id) > 19 or not 0 < int(cuenta_id) <= 2**63 - 1:
+                return _auth_response({'ok': False, 'message': 'Identificador de cuenta inválido.'}, status=400)
+            cuentas = cuentas.filter(pk=int(cuenta_id))
         resumen = {}
         if direccion in VGCuentaManual.Direccion.values:
-            importe_aplicado = VGMovimientoCuentaManual.objects.filter(
-                cuenta_id=OuterRef('pk'), tipo__in=VGMovimientoCuentaManual.TIPOS_APLICADOS,
-            ).order_by().values('cuenta_id').annotate(total=Sum('importe_aplicado')).values('total')
-            saldo = F('monto') - Coalesce(Subquery(importe_aplicado), Value(Decimal('0')), output_field=DecimalField())
-            cuentas = cuentas.alias(saldo_actual=saldo)
-            activos = cuentas.filter(saldo_actual__gt=0)
+            cuentas = cuentas_con_saldo(cuentas)
+            activos = cuentas.filter(saldo_actual__gt=0, anulado_en__isnull=True)
             filas = list(activos.order_by().values('moneda').annotate(
                 total=Sum('monto'), pendiente=Sum('saldo_actual'), activas=Count('id'),
             ))
@@ -155,9 +171,11 @@ def cuentas_manuales_view(request, direccion):
             }
             estado = request.GET.get('estado')
             if estado == 'pagado':
-                cuentas = cuentas.filter(saldo_actual__lte=0)
+                cuentas = cuentas.filter(saldo_actual__lte=0, anulado_en__isnull=True)
             elif estado == 'pendiente':
                 cuentas = activos
+            elif estado == 'anulado':
+                cuentas = cuentas.filter(anulado_en__isnull=False)
         pagina = Paginator(cuentas.order_by('-fecha', '-id'), 20).get_page(request.GET.get('pagina', 1))
         return _auth_response({
             'ok': True,
@@ -202,6 +220,8 @@ def cuentas_manuales_view(request, direccion):
                 },
                 direccion=direccion,
             )
+            if cuenta.anulado_en:
+                raise MovimientoBloqueado('Esta cuenta fue anulada. Crea otra cuenta con una referencia nueva.')
             if not creada and any(getattr(cuenta, campo) != valor for campo, valor in campos.items()):
                 raise MovimientoBloqueado('Ya existe una cuenta con ese nombre y referencia.')
             if creada and tipo == VGCuentaManual.Tipo.PRESTAMO_EMPLEADO:
@@ -255,8 +275,12 @@ def cuenta_manual_abono_view(request, cuenta_id, direccion='cobrar'):
 
         with transaction.atomic():
             cuenta = VGCuentaManual.objects.select_for_update().get(pk=cuenta_id, direccion=direccion)
+            if cuenta.anulado_en:
+                raise MovimientoBloqueado('No puedes abonar a una cuenta anulada.')
             previo = cuenta.movimientos.filter(operacion_id=operacion_id).first()
             if previo:
+                if previo.anulado_en:
+                    raise MovimientoBloqueado('Este abono fue anulado. Registra un abono nuevo.')
                 tasa_explicita = data.get('tasa')
                 if not es_nomina and tasa_explicita not in (None, ''):
                     tasa_explicita = decimal_positivo(
@@ -300,3 +324,54 @@ def cuenta_manual_abono_view(request, cuenta_id, direccion='cobrar'):
     except (ValueError, fechas_registro.FechaInvalida) as exc:
         return _auth_response({'ok': False, 'message': str(exc)}, status=400)
     return _auth_response({'ok': True, 'cuenta': _serializar(cuenta)}, status=201)
+
+
+def cuenta_manual_anular_view(request, cuenta_id, direccion, movimiento_id=None):
+    if not _is_admin_user(request.user):
+        return _auth_response({'ok': False, 'message': 'No tienes permiso para anular estas cuentas.'}, status=401)
+    if request.method != 'POST':
+        return _auth_response({'ok': False, 'message': 'Método no permitido.'}, status=405)
+    try:
+        motivo = _texto(_datos_json(request), 'motivo', 'el motivo de anulación', 500)
+        with transaction.atomic():
+            cuenta = VGCuentaManual.objects.select_for_update().get(pk=cuenta_id, direccion=direccion)
+            if cuenta.tipo != VGCuentaManual.Tipo.GENERAL:
+                raise MovimientoBloqueado('Esta opción solo permite anular cuentas generales y sus abonos.')
+            if movimiento_id is None:
+                registro = cuenta
+                if cuenta.movimientos.filter(anulado_en__isnull=True).exists():
+                    raise MovimientoBloqueado('Primero anula los abonos vigentes de esta cuenta desde su historial.')
+            else:
+                registro = cuenta.movimientos.select_related('metodo_pago').get(pk=movimiento_id)
+                if registro.tipo != VGMovimientoCuentaManual.ABONO:
+                    raise MovimientoBloqueado('Solo puedes anular abonos de cuentas generales.')
+            if not registro.anulado_en:
+                if movimiento_id is not None:
+                    _verificar_cierre(registro.metodo_pago, registro.fecha_pago)
+                    if VGConciliacionMovimiento.objects.filter(
+                        origen_tipo='cuenta_manual', origen_id=registro.pk, estado='confirmado',
+                    ).exists():
+                        raise MovimientoBloqueado('El abono está conciliado. Reabre su conciliación antes de anularlo.')
+                registro.anulado_en = timezone.now()
+                registro.anulado_por = request.user
+                registro.motivo_anulacion = motivo
+                registro.actualizado_por = request.user
+                registro.save(update_fields=[
+                    'anulado_en', 'anulado_por', 'motivo_anulacion', 'actualizado_por', 'fecha_actualizacion',
+                ])
+                if movimiento_id is not None:
+                    for vinculo in VGConciliacionMovimiento.objects.filter(
+                        origen_tipo='cuenta_manual', origen_id=registro.pk, estado='sugerido',
+                    ).select_related('movimiento'):
+                        vinculo.estado = 'rechazado'
+                        vinculo.nota = 'Abono anulado por corrección de registro.'
+                        vinculo.actualizado_por = request.user
+                        vinculo.save(update_fields=['estado', 'nota', 'actualizado_por', 'fecha_actualizacion'])
+                        _refrescar_estado(vinculo.movimiento)
+    except (VGCuentaManual.DoesNotExist, VGMovimientoCuentaManual.DoesNotExist):
+        return _auth_response({'ok': False, 'message': 'No existe esa cuenta o abono.'}, status=404)
+    except MovimientoBloqueado as exc:
+        return _auth_response({'ok': False, 'message': str(exc)}, status=409)
+    except ValueError as exc:
+        return _auth_response({'ok': False, 'message': str(exc)}, status=400)
+    return _auth_response({'ok': True, 'cuenta': _serializar(cuenta)})

@@ -26,6 +26,12 @@ class VGCuentaManual(VGAuditoria):
     moneda = models.CharField(max_length=3, choices=[('USD', 'Dólares'), ('VES', 'Bolívares')])
     monto = models.DecimalField(max_digits=14, decimal_places=2)
 
+    anulado_en = models.DateTimeField(null=True, blank=True)
+    anulado_por = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.PROTECT, null=True, blank=True, related_name='+',
+    )
+    motivo_anulacion = models.CharField(max_length=500, blank=True)
+
     class Meta:
         db_table = 'vg_cuentas_manuales'
         ordering = ['-fecha', '-id']
@@ -61,6 +67,12 @@ class VGMovimientoCuentaManual(VGAuditoria):
     monto = models.DecimalField(max_digits=20, decimal_places=6, null=True, blank=True)
     importe_aplicado = models.DecimalField(max_digits=14, decimal_places=2)
     tasa_cambio_referencia = models.DecimalField(max_digits=12, decimal_places=4, null=True, blank=True)
+
+    anulado_en = models.DateTimeField(null=True, blank=True)
+    anulado_por = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.PROTECT, null=True, blank=True, related_name='+',
+    )
+    motivo_anulacion = models.CharField(max_length=500, blank=True)
 
     class Meta:
         db_table = 'vg_movimientos_cuentas_manuales'

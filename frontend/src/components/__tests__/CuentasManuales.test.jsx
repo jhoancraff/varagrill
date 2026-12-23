@@ -2,8 +2,74 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import CuentasManuales from '../CuentasManuales';
 import { hoyIso } from '../../utils/fechas';
+import { within } from '@testing-library/react';
 
 afterEach(() => vi.unstubAllGlobals());
+
+it.each(['pagar', 'cobrar'])('anula abono y cuenta general por %s con motivo e historial', async (direccion) => {
+  let cuenta = {
+    id: 21, tipo: 'general', nombre: 'Cuenta general de prueba', motivo: 'Saldo de contrato',
+    referencia: 'CG-21', fecha: hoyIso(), moneda: 'USD', monto: '100.00', saldo_pendiente: '0.00', estado: 'pagado',
+    movimientos: [{ id: 31, tipo: 'abono', fecha: hoyIso(), importe: '10000', moneda: 'VES',
+      importe_aplicado: '100', referencia: 'AB-31', tasa: '100.0000' }],
+  };
+  const fetch = vi.fn(async (url, opciones) => {
+    if (url === '/api/metodos-pago/') return { ok: true, json: async () => ({ ok: true, metodos_pago: [] }) };
+    if (opciones.method === 'POST') {
+      const auditoria = { anulado_en: '2026-12-23T13:00:00Z', anulado_por: 'admin', motivo_anulacion: JSON.parse(opciones.body).motivo };
+      if (url.includes('/abonos/')) {
+        cuenta = { ...cuenta, saldo_pendiente: '100.00', estado: 'pendiente', movimientos: [{ ...cuenta.movimientos[0], ...auditoria }] };
+      } else {
+        cuenta = { ...cuenta, ...auditoria, saldo_pendiente: '0.00', estado: 'anulado' };
+      }
+      return { ok: true, json: async () => ({ ok: true, cuenta }) };
+    }
+    return { ok: true, json: async () => ({ ok: true, cuentas: [cuenta], pagina: 1, paginas: 1, cantidad: 1 }) };
+  });
+  vi.stubGlobal('fetch', fetch);
+  render(<CuentasManuales direccion={direccion} isMobile />);
+  fireEvent.click(await screen.findByRole('button', { name: /Historial de desembolsos y abonos de/ }));
+  fireEvent.click(screen.getByRole('button', { name: 'Anular abono AB-31' }));
+  let dialogo = within(screen.getByRole('dialog'));
+  expect(dialogo.getByRole('button', { name: 'Confirmar anulación' })).toBeDisabled();
+  fireEvent.change(dialogo.getByLabelText('Motivo de anulación'), { target: { value: 'Abono duplicado' } });
+  fireEvent.click(dialogo.getByRole('button', { name: 'Confirmar anulación' }));
+  await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+  await screen.findByText('Abono · Anulado');
+  expect(screen.getByText(/Motivo: Abono duplicado/)).toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: 'Anular abono AB-31' })).not.toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Registrar abono' })).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'Anular cuenta', exact: true }));
+  dialogo = within(screen.getByRole('dialog'));
+  fireEvent.change(dialogo.getByLabelText('Motivo de anulación'), { target: { value: 'Deuda registrada por error' } });
+  fireEvent.click(dialogo.getByRole('button', { name: 'Confirmar anulación' }));
+  await screen.findByText('Anulada');
+  expect(screen.getByRole('button', { name: 'Anuladas' })).toHaveAttribute('aria-pressed', 'true');
+  expect(screen.queryByRole('button', { name: 'Registrar abono' })).not.toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: 'Anular cuenta', exact: true })).not.toBeInTheDocument();
+  expect(fetch).toHaveBeenCalledWith(`/api/cuentas-por-${direccion}/manuales/21/abonos/31/anular/`, expect.objectContaining({
+    method: 'POST', body: JSON.stringify({ motivo: 'Abono duplicado' }),
+  }));
+  expect(fetch).toHaveBeenCalledWith(`/api/cuentas-por-${direccion}/manuales/21/anular/`, expect.objectContaining({
+    method: 'POST', body: JSON.stringify({ motivo: 'Deuda registrada por error' }),
+  }));
+});
+
+it('mantiene abierto el formulario y muestra el bloqueo de anulación', async () => {
+  vi.stubGlobal('fetch', vi.fn(async (_url, opciones) => opciones.method === 'POST'
+    ? { ok: false, json: async () => ({ ok: false, message: 'Primero anula los abonos vigentes.' }) }
+    : { ok: true, json: async () => ({ ok: true, cuentas: [{ id: 1, tipo: 'general', nombre: 'Acreedor',
+      motivo: 'Contrato', referencia: 'R-1', fecha: hoyIso(), moneda: 'USD', monto: '50', saldo_pendiente: '20',
+      movimientos: [{ id: 2, tipo: 'abono', fecha: hoyIso(), importe: '30', moneda: 'USD' }] }], pagina: 1, paginas: 1, cantidad: 1 }) }));
+  render(<CuentasManuales direccion="pagar" />);
+  fireEvent.click(await screen.findByRole('button', { name: /Historial de desembolsos y abonos de/ }));
+  fireEvent.click(screen.getByRole('button', { name: 'Anular cuenta', exact: true }));
+  const dialogo = within(screen.getByRole('dialog'));
+  fireEvent.change(dialogo.getByLabelText('Motivo de anulación'), { target: { value: 'Error de registro' } });
+  fireEvent.click(dialogo.getByRole('button', { name: 'Confirmar anulación' }));
+  expect(await dialogo.findByRole('alert')).toHaveTextContent('Primero anula los abonos vigentes.');
+  expect(dialogo.getByLabelText('Motivo de anulación')).toHaveValue('Error de registro');
+});
 
 it.each([
   ['pagar', 'Nombre del acreedor', 'general'],

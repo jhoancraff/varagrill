@@ -58,6 +58,9 @@ function coincideBusqueda(compra, busqueda) {
     compra.descripcion,
     compra.numero_factura_proveedor,
     compra.numero_comprobante,
+    compra.nombre,
+    compra.referencia,
+    compra.motivo,
   ];
   return campos.some((campo) => (campo || '').toLowerCase().includes(texto));
 }
@@ -78,6 +81,7 @@ function CuentasPorPagarPage({ isMobile, onBack, onVerComprobante }) {
   const [aperturaInicial] = useState(() => consumirAperturaCuentasPorPagarPagadas());
   const [vista, setVista] = useState(aperturaInicial ? 'pagadas' : 'pendientes');
   const [solicitudCreacion, setSolicitudCreacion] = useState(0);
+  const [cuentaGeneralSeleccionada, setCuentaGeneralSeleccionada] = useState(null);
   const [historialDesde, setHistorialDesde] = useState(aperturaInicial ? aperturaInicial.desde : startOfMonthIso());
   const [historialHasta, setHistorialHasta] = useState(aperturaInicial ? aperturaInicial.hasta : todayIso());
   const [compras, setCompras] = useState([]);
@@ -156,7 +160,10 @@ function CuentasPorPagarPage({ isMobile, onBack, onVerComprobante }) {
         setError(data.message || 'No se pudieron cargar las cuentas por pagar.');
         return;
       }
-      setCompras(Array.isArray(data.compras) ? data.compras : []);
+      setCompras([
+        ...(Array.isArray(data.compras) ? data.compras : []),
+        ...(vista === 'pendientes' && Array.isArray(data.cuentas_generales) ? data.cuentas_generales : []),
+      ]);
       setError('');
     } catch (requestError) {
       setError('Error de red al cargar las cuentas por pagar.');
@@ -176,7 +183,7 @@ function CuentasPorPagarPage({ isMobile, onBack, onVerComprobante }) {
     if (!reporteAbierto) {
       // Al abrirlo arranca con lo que se esta viendo (la pestana, el tipo y el rango de "Facturas pagadas").
       setReporteEstado(vista === 'pagadas' ? 'pagadas' : 'pendientes');
-      setReporteTipo(filtroTipo);
+      setReporteTipo(filtroTipo === 'general' ? 'todos' : filtroTipo);
       if (vista === 'pagadas') {
         setReporteConFechas(true);
         setReporteDesde(historialDesde);
@@ -189,6 +196,7 @@ function CuentasPorPagarPage({ isMobile, onBack, onVerComprobante }) {
 
   const cambiarVista = (nuevaVista, crearManual = false) => {
     setVista(nuevaVista);
+    setCuentaGeneralSeleccionada(null);
     setSolicitudCreacion((valor) => crearManual ? valor + 1 : 0);
     setBusqueda('');
     setFiltroTipo('todos');
@@ -236,6 +244,11 @@ function CuentasPorPagarPage({ isMobile, onBack, onVerComprobante }) {
   }, []);
 
   const handleSelectCompra = (compra) => {
+    if (compra.tipo === 'general') {
+      cambiarVista('manuales');
+      setCuentaGeneralSeleccionada(compra.id);
+      return;
+    }
     setNcAbierta(false);
     setNcMonto('');
     setNcMotivo('');
@@ -434,8 +447,17 @@ function CuentasPorPagarPage({ isMobile, onBack, onVerComprobante }) {
 
   // Lo que se debe (o lo que se pagó, en el historial) en la lista que se está viendo: es la cifra que abre la página.
   const enPagadas = vista === 'pagadas';
-  const montoDeCuenta = (cuenta) => Number(enPagadas ? montoTotalDe(cuenta) : cuenta.saldo_pendiente) || 0;
+  const tasaGlobal = Number(tasaCambio) > 0 && Number.isFinite(Number(tasaCambio)) ? Number(tasaCambio) : null;
+  const montoDeCuenta = (cuenta) => {
+    if (cuenta.tipo === 'general' && cuenta.moneda === 'VES') {
+      return tasaGlobal ? Number(cuenta.saldo_pendiente) / tasaGlobal : 0;
+    }
+    return Number(enPagadas ? montoTotalDe(cuenta) : cuenta.saldo_pendiente) || 0;
+  };
   const bsDeCuenta = (cuenta) => {
+    if (cuenta.tipo === 'general') {
+      return cuenta.moneda === 'VES' ? Number(cuenta.saldo_pendiente) : tasaGlobal ? Number(cuenta.saldo_pendiente) * tasaGlobal : null;
+    }
     if (enPagadas) {
       return cuenta.total_bs != null ? Number(cuenta.total_bs) : montoTotalDe(cuenta) * Number(cuenta.tasa_cambio_referencia ?? tasaCambio);
     }
@@ -445,8 +467,11 @@ function CuentasPorPagarPage({ isMobile, onBack, onVerComprobante }) {
   };
   const resumenUsd = comprasFiltradas.reduce((suma, cuenta) => suma + montoDeCuenta(cuenta), 0);
   const resumenBs = comprasFiltradas.reduce((suma, cuenta) => suma + (bsDeCuenta(cuenta) || 0), 0);
-  const resumenLotes = comprasFiltradas.filter((cuenta) => cuenta.tipo !== 'gasto').length;
-  const resumenGastos = comprasFiltradas.length - resumenLotes;
+  const resumenLotes = comprasFiltradas.filter((cuenta) => cuenta.tipo === 'compra').length;
+  const resumenGastos = comprasFiltradas.filter((cuenta) => cuenta.tipo === 'gasto').length;
+  const generalesFiltradas = comprasFiltradas.filter((cuenta) => cuenta.tipo === 'general');
+  const generalesUsd = generalesFiltradas.filter((cuenta) => cuenta.moneda === 'USD').reduce((s, c) => s + Number(c.saldo_pendiente), 0);
+  const generalesBs = generalesFiltradas.filter((cuenta) => cuenta.moneda === 'VES').reduce((s, c) => s + Number(c.saldo_pendiente), 0);
 
   const metodoElegido = metodosPago.find((metodo) => metodo.id === (metodoAbono || (metodosPago[0] && metodosPago[0].id)));
   const pideReferencia = Boolean(metodoElegido) && !metodoElegido.es_efectivo;
@@ -507,9 +532,9 @@ function CuentasPorPagarPage({ isMobile, onBack, onVerComprobante }) {
     <label className="cc-selector">
       <span>Reporte</span>
       <select value={vista} onChange={(event) => cambiarVista(event.target.value)} className="admin-dark-select">
-        <option value="pendientes">Compras y gastos pendientes</option>
+        <option value="pendientes">Cuentas pendientes</option>
         <option value="pagadas">Compras y gastos pagados</option>
-        <option value="manuales">Cuentas manuales</option>
+        <option value="manuales">Cuentas generales</option>
         <option value="notas_credito">Notas de crédito</option>
       </select>
     </label>
@@ -591,7 +616,8 @@ function CuentasPorPagarPage({ isMobile, onBack, onVerComprobante }) {
       ) : null}
 
       {vista === 'notas_credito' ? <ReporteNotasCreditoCompra isMobile={isMobile} /> : null}
-      {vista === 'manuales' && <CuentasManuales direccion="pagar" isMobile={isMobile} solicitudCreacion={solicitudCreacion} selectorReporte={selectorReporte} />}
+      {vista === 'manuales' && <CuentasManuales direccion="pagar" isMobile={isMobile} solicitudCreacion={solicitudCreacion}
+        cuentaInicialId={cuentaGeneralSeleccionada} selectorReporte={selectorReporte} />}
 
       {vista === 'pendientes' || vista === 'pagadas' ? (
         <>
@@ -600,13 +626,22 @@ function CuentasPorPagarPage({ isMobile, onBack, onVerComprobante }) {
               <div>
                 <div style={resumenEtiquetaStyle}>{enPagadas ? 'Pagaste en este período' : 'Debes'}</div>
                 <div style={resumenMontoStyle(isMobile, enPagadas)}>{fmtUsd(resumenUsd)}</div>
+                {!tasaGlobal && generalesBs > 0 && <div style={resumenBsStyle}>+ {formatBsRaw(generalesBs)} pendientes de convertir a USD</div>}
                 {resumenBs > 0 ? <div style={resumenBsStyle}>{formatBsRaw(resumenBs)}</div> : null}
+                {generalesFiltradas.length > 0 && (
+                  <div style={mutedStyle}>
+                    Incluye cuentas generales: {[generalesUsd > 0 && fmtUsd(generalesUsd), generalesBs > 0 && formatBsRaw(generalesBs)].filter(Boolean).join(' + ')}
+                    {generalesBs > 0 && tasaGlobal ? ` · Equivalente en USD a tasa BCV ${tasaGlobal}` : ''}
+                  </div>
+                )}
               </div>
               <div style={resumenConteoStyle}>
                 {comprasFiltradas.length} {comprasFiltradas.length === 1 ? 'cuenta' : 'cuentas'}
-                {resumenLotes > 0 && resumenGastos > 0 ? (
-                  <div style={mutedStyle}>{resumenLotes} {resumenLotes === 1 ? 'lote' : 'lotes'}, {resumenGastos} {resumenGastos === 1 ? 'gasto' : 'gastos'}</div>
-                ) : null}
+                <div style={mutedStyle}>{[
+                  resumenLotes > 0 && `${resumenLotes} ${resumenLotes === 1 ? 'lote' : 'lotes'}`,
+                  resumenGastos > 0 && `${resumenGastos} ${resumenGastos === 1 ? 'gasto' : 'gastos'}`,
+                  generalesFiltradas.length > 0 && `${generalesFiltradas.length} generales`,
+                ].filter(Boolean).join(', ')}</div>
               </div>
             </div>
           ) : null}
@@ -625,12 +660,12 @@ function CuentasPorPagarPage({ isMobile, onBack, onVerComprobante }) {
                 type="search"
                 value={busqueda}
                 onChange={(event) => setBusqueda(event.target.value)}
-                placeholder="Buscar proveedor, factura o categoría"
+                placeholder="Buscar proveedor, referencia o motivo"
                 aria-label="Buscar cuenta"
                 style={busquedaInputStyle}
               />
               <div style={chipsStyle} role="group" aria-label="Tipo de cuenta">
-                {[['todos', 'Todos'], ['compra', 'Lotes'], ['gasto', 'Gastos']].map(([id, etiqueta]) => (
+                {[['todos', 'Todos'], ['compra', 'Lotes'], ['gasto', 'Gastos'], ...(!enPagadas ? [['general', 'Generales']] : [])].map(([id, etiqueta]) => (
                   <button key={id} type="button" aria-pressed={filtroTipo === id} onClick={() => setFiltroTipo(id)} style={chipStyle(filtroTipo === id)}>
                     {etiqueta}
                   </button>
@@ -659,7 +694,7 @@ function CuentasPorPagarPage({ isMobile, onBack, onVerComprobante }) {
           ) : null}
           {!loading && !error && compras.length > 0 && comprasFiltradas.length === 0 ? (
             <div style={emptyStateStyle}>
-              {busqueda ? `Nada coincide con "${busqueda}".` : `No hay ${filtroTipo === 'compra' ? 'lotes' : 'gastos'} en esta vista.`}
+              {busqueda ? `Nada coincide con "${busqueda}".` : `No hay ${filtroTipo === 'compra' ? 'lotes' : filtroTipo === 'general' ? 'cuentas generales' : 'gastos'} en esta vista.`}
             </div>
           ) : null}
 
@@ -685,12 +720,13 @@ function CuentasPorPagarPage({ isMobile, onBack, onVerComprobante }) {
                         >
                           <span style={{ display: 'grid', gap: 3, minWidth: 0, textAlign: 'left' }}>
                             <span style={filaTituloStyle}>
-                              {compra.tipo === 'gasto' ? (compra.categoria_nombre || compra.descripcion) : compra.proveedor_nombre}
+                              {compra.tipo === 'general' ? compra.nombre : compra.tipo === 'gasto' ? (compra.categoria_nombre || compra.descripcion) : compra.proveedor_nombre}
                             </span>
                             <span style={mutedStyle}>
-                              {compra.tipo === 'gasto' ? 'Gasto' : 'Lote'} #{compra.id}
+                              {compra.tipo === 'general' ? `Cuenta general · Ref. ${compra.referencia}` : `${compra.tipo === 'gasto' ? 'Gasto' : 'Lote'} #${compra.id}`}
                               {compra.numero_factura_proveedor ? `, factura ${compra.numero_factura_proveedor}` : ''}
                             </span>
+                            {compra.tipo === 'general' && <span style={mutedStyle}>{compra.motivo}</span>}
                             {abonada ? (
                               <span style={barraPistaStyle} aria-hidden="true">
                                 <span style={{ ...barraRellenoStyle, width: `${Math.round(avance * 100)}%` }} />
@@ -698,9 +734,9 @@ function CuentasPorPagarPage({ isMobile, onBack, onVerComprobante }) {
                             ) : null}
                           </span>
                           <span style={{ display: 'grid', gap: 2, justifyItems: 'end', flexShrink: 0 }}>
-                            <span style={filaMontoStyle(enPagadas)}>{fmtUsd(enPagadas ? total : saldo)}</span>
+                            <span style={filaMontoStyle(enPagadas)}>{compra.tipo === 'general' && compra.moneda === 'VES' ? formatBsRaw(saldo) : fmtUsd(enPagadas ? total : saldo)}</span>
                             <span style={mutedStyle}>
-                              {formatBsRaw(enPagadas
+                              {compra.tipo === 'general' ? (compra.moneda === 'VES' ? (tasaGlobal ? `≈ ${fmtUsd(saldo / tasaGlobal)}` : 'Sin tasa BCV') : (tasaGlobal ? formatBsRaw(saldo * tasaGlobal) : '')) : formatBsRaw(enPagadas
                                 ? (compra.total_bs != null ? compra.total_bs : total * Number(tasaCuenta))
                                 : (compra.saldo_pendiente_bs != null ? compra.saldo_pendiente_bs : saldo * Number(tasaCuenta)))}
                             </span>
@@ -1113,7 +1149,7 @@ function esEstadoSaldado(estado) {
 
 // Monto total de una cuenta: un gasto trae `monto`, un lote trae `total`.
 function montoTotalDe(cuenta) {
-  return Number(cuenta.tipo === 'gasto' ? cuenta.monto : cuenta.total) || 0;
+  return Number(cuenta.tipo === 'gasto' || cuenta.tipo === 'general' ? cuenta.monto : cuenta.total) || 0;
 }
 
 // $1,240.50 — con separador de miles, igual que el campo de monto.
@@ -1148,7 +1184,7 @@ const resumenConteoStyle = { textAlign: 'right', color: 'var(--vg-f-d2c4c4)', fo
 
 const filtrosBusquedaRowStyle = (isMobile) => ({ display: 'flex', gap: 10, flexDirection: isMobile ? 'column' : 'row', alignItems: isMobile ? 'stretch' : 'center' });
 const busquedaInputStyle = { flex: 1, minWidth: 0, width: '100%', boxSizing: 'border-box', borderRadius: 12, border: '1px solid rgba(var(--vg-ink), 0.14)', background: 'var(--vg-s-161010)', padding: '11px 14px', color: 'var(--vg-f-fff4f4)', fontSize: 14 };
-const chipsStyle = { display: 'flex', gap: 6, flexShrink: 0 };
+const chipsStyle = { display: 'flex', flexWrap: 'wrap', gap: 6, flexShrink: 0 };
 const chipStyle = (activo) => ({
   border: activo ? '1px solid var(--vg-f-ff8282-a600)' : '1px solid rgba(var(--vg-ink), 0.14)', borderRadius: 999, padding: '8px 14px', fontSize: 13, fontWeight: 600, cursor: 'pointer',
   background: activo ? 'rgba(255, 90, 90, 0.14)' : 'transparent', color: activo ? 'var(--vg-f-ffb0b0)' : 'var(--vg-f-d2c4c4)',

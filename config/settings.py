@@ -213,6 +213,17 @@ CSRF_COOKIE_SECURE = not DEBUG
 SECURE_SSL_REDIRECT = _get_bool_env('DJANGO_SECURE_SSL_REDIRECT', not DEBUG)
 
 CSRF_TRUSTED_ORIGINS = _get_list_env('DJANGO_CSRF_TRUSTED_ORIGINS')
+# Orígenes propios del despliegue. Nginx puede recibir HTTP del túnel aunque
+# el navegador use HTTPS; el origen público debe seguir siendo reconocido.
+for origin in (
+    'https://varagrilladmin.com',
+    'https://www.varagrilladmin.com',
+    'http://localhost:3000',
+    'http://127.0.0.1:3000',
+):
+    if origin not in CSRF_TRUSTED_ORIGINS:
+        CSRF_TRUSTED_ORIGINS.append(origin)
+CSRF_FAILURE_VIEW = 'varagrill.csrf.csrf_failure_view'
 CORS_ALLOWED_ORIGINS = _get_list_env('DJANGO_CORS_ALLOWED_ORIGINS')
 DEFAULT_CORS_ALLOWED_ORIGINS = [
     'http://localhost',

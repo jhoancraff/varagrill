@@ -10,3 +10,13 @@ Desde la raíz del proyecto, ejecutar `bash deploy/build-frontend.sh`. El script
 - Ejecutar las pruebas con `cd frontend && npm test -- --maxWorkers=2` en un entorno de desarrollo.
 
 El panel consulta `GET /api/admin/dashboard/` con el parámetro `periodo` (hoy, ayer, 7d, 30d o mes). La actualización requiere el frontend y el backend de la misma revisión. No requiere migraciones.
+
+## Rechazos 403 al anular ingresos
+
+El backend conserva la protección CSRF y reconoce como orígenes propios `https://varagrilladmin.com` y `https://www.varagrilladmin.com`. Si se publica con otro dominio, agregar su origen HTTPS exacto a `DJANGO_CSRF_TRUSTED_ORIGINS` en el entorno del servicio. No utilizar comodines.
+
+Esto también cubre el despliegue con túnel: Nginx puede recibir HTTP del túnel aunque el navegador esté usando HTTPS. CORS y CSRF son configuraciones distintas; autorizar un origen en CORS no lo autoriza en CSRF.
+
+Después de actualizar la configuración o el código, reiniciar el servicio Django y publicar el frontend compilado de la misma revisión. No se requieren migraciones por esta corrección. Recargar la página para obtener la cookie CSRF antes de volver a intentar la autorización.
+
+Los rechazos CSRF de `/api/` devuelven JSON con `code: csrf_failed`. El mensaje «Se requieren credenciales válidas de un superusuario activo» corresponde a la autorización de usuario, no a CSRF; exige una cuenta activa con `is_superuser=True`.

@@ -23,7 +23,12 @@ export default function AnularIngresoModal({ ingreso, onClose, onAnulado }) {
         headers: { 'Content-Type': 'application/json', 'X-CSRFToken': csrf },
         body: JSON.stringify({ username: username.trim(), password: credencial, motivo: motivo.trim() }),
       });
-      const json = await response.json();
+      const json = await response.json().catch(() => ({
+        ok: false,
+        message: response.status === 403
+          ? 'El servidor rechazó la solicitud (403). Recarga la página. Si continúa, revisa la sesión y la configuración CSRF del servidor.'
+          : 'El servidor devolvió una respuesta inválida. Inténtalo nuevamente.',
+      }));
       if (!response.ok || !json.ok) throw new Error(json.message || 'No se pudo anular el ingreso.');
       onAnulado();
     } catch (err) {

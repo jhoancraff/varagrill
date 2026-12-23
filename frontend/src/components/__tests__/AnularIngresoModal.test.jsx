@@ -31,3 +31,18 @@ it('notifica el éxito para actualizar el historial', async () => {
   fireEvent.click(screen.getByRole('button', { name: 'Autorizar y anular' }));
   await waitFor(() => expect(onAnulado).toHaveBeenCalledOnce());
 });
+
+it('explica un 403 no JSON sin mostrar el error del parser ni repetir la anulación', async () => {
+  const fetch = vi.fn(async () => ({ ok: false, status: 403, json: async () => { throw new SyntaxError('Unexpected token <'); } }));
+  vi.stubGlobal('fetch', fetch);
+  const onAnulado = vi.fn();
+  render(<AnularIngresoModal ingreso={{ id: 5, metodo_pago_nombre: 'Banco' }} onClose={vi.fn()} onAnulado={onAnulado} />);
+  fireEvent.change(screen.getByLabelText('Motivo de anulación'), { target: { value: 'Error' } });
+  fireEvent.change(screen.getByLabelText('Usuario del superusuario'), { target: { value: 'admin' } });
+  fireEvent.change(screen.getByLabelText('Contraseña del superusuario'), { target: { value: 'clave-prueba' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Autorizar y anular' }));
+  expect(await screen.findByRole('alert')).toHaveTextContent('El servidor rechazó la solicitud (403)');
+  expect(screen.getByLabelText('Contraseña del superusuario')).toHaveValue('');
+  expect(fetch).toHaveBeenCalledOnce();
+  expect(onAnulado).not.toHaveBeenCalled();
+});

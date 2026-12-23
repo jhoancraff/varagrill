@@ -46,6 +46,7 @@ const TIPO_REGISTRO_LABEL = {
   abono_compra: 'Compra',
   adelanto_compra: 'Adelanto a proveedor',
   reintegro_adelanto: 'Reintegro de adelanto',
+  cuenta_manual: 'Cuenta manual',
   lote_pos: 'Abono lote POS',
 };
 
@@ -53,7 +54,7 @@ const TIPO_REGISTRO_LABEL = {
 // cuándo se cargó el abono al sistema — no hay una hora real que mostrar.
 // Las compras SÍ tienen hora real (cada abono se agrupa por su propia
 // fecha_pago), así que no entran en este set.
-const TIPOS_SIN_HORA = new Set(['abono_gasto', 'lote_pos', 'adelanto_compra', 'reintegro_adelanto']);
+const TIPOS_SIN_HORA = new Set(['abono_gasto', 'lote_pos', 'adelanto_compra', 'reintegro_adelanto', 'cuenta_manual']);
 
 // Un movimiento con monto_bs es de una cuenta en bolívares (ver
 // detalle_flujo_bancario_dia en reportes.py, que solo lo calcula cuando

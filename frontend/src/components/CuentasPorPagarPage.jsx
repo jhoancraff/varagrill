@@ -1,4 +1,5 @@
 import { montoAdelanto } from './SelectorAdelantoCompra';
+import CuentasManuales from './CuentasManuales';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import useConfirmacionesFecha, { postConAdvertencias } from '../hooks/useConfirmacionesFecha';
 import useExchangeRate from '../hooks/useExchangeRate';
@@ -76,6 +77,7 @@ function CuentasPorPagarPage({ isMobile, onBack, onVerComprobante }) {
   // poder rastrear de dónde sale ese monto.
   const [aperturaInicial] = useState(() => consumirAperturaCuentasPorPagarPagadas());
   const [vista, setVista] = useState(aperturaInicial ? 'pagadas' : 'pendientes');
+  const [solicitudCreacion, setSolicitudCreacion] = useState(0);
   const [historialDesde, setHistorialDesde] = useState(aperturaInicial ? aperturaInicial.desde : startOfMonthIso());
   const [historialHasta, setHistorialHasta] = useState(aperturaInicial ? aperturaInicial.hasta : todayIso());
   const [compras, setCompras] = useState([]);
@@ -140,7 +142,7 @@ function CuentasPorPagarPage({ isMobile, onBack, onVerComprobante }) {
   const [reporteError, setReporteError] = useState('');
 
   const fetchCompras = useCallback(async () => {
-    if (vista === 'notas_credito') {
+    if (vista !== 'pendientes' && vista !== 'pagadas') {
       setLoading(false);
       return;
     }
@@ -185,8 +187,9 @@ function CuentasPorPagarPage({ isMobile, onBack, onVerComprobante }) {
     setReporteAbierto((abierto) => !abierto);
   };
 
-  const cambiarVista = (nuevaVista) => {
+  const cambiarVista = (nuevaVista, crearManual = false) => {
     setVista(nuevaVista);
+    setSolicitudCreacion((valor) => crearManual ? valor + 1 : 0);
     setBusqueda('');
     setFiltroTipo('todos');
     setPagina(1);
@@ -500,27 +503,42 @@ function CuentasPorPagarPage({ isMobile, onBack, onVerComprobante }) {
     setMontoAbono(String(Number(detalleSaldo.toFixed(6))));
   };
 
+  const selectorReporte = (
+    <label className="cc-selector">
+      <span>Reporte</span>
+      <select value={vista} onChange={(event) => cambiarVista(event.target.value)} className="admin-dark-select">
+        <option value="pendientes">Compras y gastos pendientes</option>
+        <option value="pagadas">Compras y gastos pagados</option>
+        <option value="manuales">Cuentas manuales</option>
+        <option value="notas_credito">Notas de crédito</option>
+      </select>
+    </label>
+  );
+
   return (
-    <section ref={raizRef} style={containerStyle(isMobile)}>
-      <div style={headerWrapStyle}>
-        <h2 style={titleStyle(isMobile)}>Cuentas por pagar</h2>
-        <div style={{ display: 'flex', gap: 8, flexShrink: 0 }}>
-          <button type="button" onClick={alternarReporte} style={ghostButtonStyle(reporteAbierto)} aria-expanded={reporteAbierto}>
+    <section ref={raizRef} className="cc-pagina">
+      <header className="cc-header">
+        <div>
+          <div className="cc-eyebrow">CONTABILIDAD</div>
+          <h2>Cuentas por pagar</h2>
+        </div>
+        <div className="cc-header-acciones">
+          <button type="button" onClick={onBack} className="cc-boton">Volver</button>
+          <button type="button" className="cc-boton cc-boton--primario" data-cc-crear
+            onClick={() => cambiarVista('manuales', true)}>Nueva cuenta por pagar</button>
+        </div>
+      </header>
+
+      {vista !== 'manuales' && (
+        <div className="cc-header-acciones">
+          {selectorReporte}
+          <button type="button" onClick={alternarReporte} className="cc-boton" aria-expanded={reporteAbierto}>
             Descargar PDF
           </button>
-          <button type="button" onClick={onBack} style={ghostButtonStyle(false)}>Volver</button>
         </div>
-      </div>
+      )}
 
-      <div style={segmentedStyle} role="tablist" aria-label="Vista">
-        {[['pendientes', 'Pendientes'], ['pagadas', 'Pagadas'], ['notas_credito', 'Notas de crédito']].map(([id, etiqueta]) => (
-          <button key={id} type="button" role="tab" aria-selected={vista === id} onClick={() => cambiarVista(id)} style={segmentStyle(vista === id)}>
-            {etiqueta}
-          </button>
-        ))}
-      </div>
-
-      {reporteAbierto ? (
+      {reporteAbierto && vista !== 'manuales' ? (
         <section style={reportePanelStyle}>
           <div style={reporteFiltrosStyle(isMobile)}>
             <label style={reporteLabelStyle}>
@@ -573,8 +591,9 @@ function CuentasPorPagarPage({ isMobile, onBack, onVerComprobante }) {
       ) : null}
 
       {vista === 'notas_credito' ? <ReporteNotasCreditoCompra isMobile={isMobile} /> : null}
+      {vista === 'manuales' && <CuentasManuales direccion="pagar" isMobile={isMobile} solicitudCreacion={solicitudCreacion} selectorReporte={selectorReporte} />}
 
-      {vista !== 'notas_credito' ? (
+      {vista === 'pendientes' || vista === 'pagadas' ? (
         <>
           {!loading && !error && compras.length > 0 && mostrarLista ? (
             <div style={resumenStyle(isMobile)}>
@@ -1108,20 +1127,13 @@ function fmtUsd(valor) {
 const numeros = { fontVariantNumeric: 'tabular-nums' };
 const mutedStyle = { color: 'var(--vg-f-a89999)', fontSize: 12, lineHeight: 1.4, ...numeros };
 
-const containerStyle = (isMobile) => ({ display: 'grid', gap: isMobile ? 14 : 18, padding: isMobile ? 4 : 8 });
-const headerWrapStyle = { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, flexWrap: 'wrap', paddingTop: 36 };
-const titleStyle = (isMobile) => ({ margin: 0, color: 'var(--vg-text-strong)', fontSize: isMobile ? 26 : 32, fontWeight: 700, letterSpacing: '-0.01em' });
 const backLinkStyle = { width: 'fit-content', border: 'none', background: 'transparent', color: 'var(--vg-f-d2c4c4)', fontWeight: 600, fontSize: 13, cursor: 'pointer', padding: 0 };
 const ghostButtonStyle = (activo) => ({
   border: '1px solid rgba(var(--vg-ink), 0.16)', borderRadius: 999, padding: '9px 16px', fontSize: 13, fontWeight: 700, cursor: 'pointer',
   background: activo ? 'rgba(var(--vg-ink), 0.1)' : 'transparent', color: 'var(--vg-text-strong)', width: 'fit-content',
 });
 
-const segmentedStyle = { display: 'inline-flex', width: 'fit-content', maxWidth: '100%', padding: 3, gap: 2, borderRadius: 999, background: 'rgba(var(--vg-ink), 0.06)', overflowX: 'auto', scrollbarWidth: 'none' };
-const segmentStyle = (activo) => ({
-  border: 'none', borderRadius: 999, padding: '8px 16px', fontSize: 13, fontWeight: 700, cursor: 'pointer', whiteSpace: 'nowrap',
-  background: activo ? 'var(--vg-text-strong)' : 'transparent', color: activo ? 'var(--vg-s-080808-a980)' : 'var(--vg-f-d2c4c4)',
-});
+
 
 const reportePanelStyle = { display: 'grid', gap: 12, padding: 16, borderRadius: 16, border: '1px solid rgba(var(--vg-ink), 0.1)', background: 'rgba(var(--vg-ink), 0.03)' };
 const reporteFiltrosStyle = (isMobile) => ({ display: 'grid', gridTemplateColumns: isMobile ? '1fr' : 'repeat(2, minmax(0, 260px))', gap: 12 });

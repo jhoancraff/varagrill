@@ -16,6 +16,7 @@ from .auth_helpers import _auth_response, _is_admin_user
 from .banco_excel import ExtractoInvalido, parsear_extracto
 from .models import (
     VGAbonoCompra, VGAbonoGasto, VGAdelantoCompra, VGReintegroAdelantoCompra, VGCierreConciliacion, VGConciliacionMovimiento, VGExtractoBancario, VGGasto, VGIngresoExtra,
+    VGMovimientoCuentaManual,
     VGMovimientoBancario, VGPago, VGTransferenciaCuenta,
 )
 
@@ -86,6 +87,8 @@ def _etiquetas_origenes(vinculos):
         etiquetas[('adelanto_compra', a.pk)] = f'Adelanto a proveedor: {a.proveedor_nombre}'
     for r in VGReintegroAdelantoCompra.objects.filter(id__in=ids['reintegro_adelanto']).select_related('adelanto'):
         etiquetas[('reintegro_adelanto', r.pk)] = f'Reintegro de adelanto: {r.adelanto.proveedor_nombre}'
+    for m in VGMovimientoCuentaManual.objects.filter(id__in=ids['cuenta_manual']).select_related('cuenta'):
+        etiquetas[('cuenta_manual', m.pk)] = f'{m.get_tipo_display()}: {m.cuenta.nombre}'
     for a in VGAbonoCompra.objects.filter(id__in=ids['abono_compra']).select_related('compra'):
         etiquetas[('abono_compra', a.id)] = f'Compra: {a.compra.proveedor_nombre}'
     for g in VGGasto.objects.filter(id__in=ids['gasto']):

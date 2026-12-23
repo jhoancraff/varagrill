@@ -43,6 +43,7 @@ from django.utils import timezone
 
 from .models import (
     VGAbonoCompra, VGAbonoGasto, VGAdelantoCompra, VGReintegroAdelantoCompra, VGCierreConciliacion, VGConciliacionMovimiento, VGExtractoBancario, VGGasto, VGIngresoExtra, VGLotePOS,
+    VGMovimientoCuentaManual,
     VGMetodoPago, VGMovimientoBancario, VGPago, VGTransferenciaCuenta,
 )
 
@@ -276,6 +277,18 @@ def _cargar_pool(cuenta, desde, hasta, es_credito):
             origen, registro.pk, registro.fecha_pago, registro.importe, _referencia_bancaria(registro.referencia),
             f'{etiqueta}: {adelanto.proveedor_nombre}', texto=adelanto.proveedor_nombre,
             extra={'referencia_original': registro.referencia, 'adelanto_id': adelanto.pk},
+        ))
+
+    flujo_manual = (Q(tipo=VGMovimientoCuentaManual.ABONO, cuenta__direccion='cobrar') if es_credito else (
+        Q(tipo=VGMovimientoCuentaManual.DESEMBOLSO)
+        | Q(tipo=VGMovimientoCuentaManual.ABONO, cuenta__direccion='pagar')
+    ))
+    for registro in VGMovimientoCuentaManual.objects.filter(flujo_manual, **filtros).select_related('cuenta'):
+        candidatos.append(Candidato(
+            'cuenta_manual', registro.pk, registro.fecha_pago, registro.importe,
+            _referencia_bancaria(registro.referencia),
+            f'{registro.get_tipo_display()}: {registro.cuenta.nombre}', texto=registro.cuenta.nombre,
+            extra={'referencia_original': registro.referencia},
         ))
 
     if es_credito:

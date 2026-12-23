@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import useExchangeRate from '../hooks/useExchangeRate';
 import BotonDescargarPdf from './BotonDescargarPdf';
+import CuentasManuales from './CuentasManuales';
 import { RangoFechas } from './FiltroFechas';
 import NotasEntregaHistorialPage from './NotasEntregaHistorialPage';
 import { formatMontoDocumento } from '../utils/currency';
@@ -26,6 +27,7 @@ function CuentasPorCobrarPage({ isMobile, onBack, embedded = false, refreshToken
   // sección de Notas de entrega justo arriba de esta (ver CheckoutPage), así
   // que ahí esta pantalla se queda mostrando solo facturas, como siempre.
   const [tipoReporte, setTipoReporte] = useState('facturas');
+  const [solicitudCreacion, setSolicitudCreacion] = useState(0);
   const [ordenes, setOrdenes] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -153,39 +155,43 @@ function CuentasPorCobrarPage({ isMobile, onBack, embedded = false, refreshToken
     }
   };
 
+  const selectorReporte = (
+    <label className="cc-selector">
+      <span>Reporte</span>
+      <select value={tipoReporte} onChange={(event) => {
+        setSolicitudCreacion(0);
+        setTipoReporte(event.target.value);
+      }} className="admin-dark-select">
+        <option value="facturas">Facturas</option>
+        <option value="notas_entrega">Notas de entrega</option>
+        <option value="manuales">Cuentas manuales</option>
+      </select>
+    </label>
+  );
+
   return (
-    <section style={containerStyle(isMobile, embedded)}>
+    <section className={embedded ? undefined : 'cc-pagina'} style={embedded ? containerStyle(isMobile, true) : undefined}>
       {!embedded ? (
-        <div style={headerWrapStyle(isMobile)}>
+        <header className="cc-header">
           <div>
-            <div style={eyebrowStyle}>Contabilidad</div>
-            <h2 style={titleStyle(isMobile)}>Cuentas por cobrar</h2>
+            <div className="cc-eyebrow">CONTABILIDAD</div>
+            <h2>Cuentas por cobrar</h2>
           </div>
-          <button type="button" onClick={onBack} style={backButtonStyle(isMobile)}>
-            Volver
-          </button>
-        </div>
+          <div className="cc-header-acciones">
+            <button type="button" className="cc-boton" onClick={onBack}>Volver</button>
+            <button type="button" className="cc-boton cc-boton--primario" data-cc-crear onClick={() => {
+              setTipoReporte('manuales');
+              setSolicitudCreacion((valor) => valor + 1);
+            }}>Nueva cuenta por cobrar</button>
+          </div>
+        </header>
       ) : (
         <div style={embeddedHeaderStyle}>Cuentas por cobrar</div>
       )}
 
-      {!embedded ? (
-        <label style={dateFieldStyle}>
-          <span style={dateLabelStyle}>Reporte</span>
-          <select
-            value={tipoReporte}
-            onChange={(event) => setTipoReporte(event.target.value)}
-            style={selectStyle}
-            className="admin-dark-select"
-          >
-            <option value="facturas">Facturas</option>
-            <option value="notas_entrega">Notas de entrega</option>
-          </select>
-        </label>
-      ) : null}
-
-      {!embedded ? (
-        <div>
+      {!embedded && tipoReporte !== 'manuales' ? (
+        <div className="cc-header-acciones">
+          {selectorReporte}
           <button
             type="button"
             onClick={() => { setReporteError(''); setReporteAbierto((abierto) => !abierto); }}
@@ -196,7 +202,7 @@ function CuentasPorCobrarPage({ isMobile, onBack, embedded = false, refreshToken
         </div>
       ) : null}
 
-      {!embedded && reporteAbierto ? (
+      {!embedded && tipoReporte !== 'manuales' && reporteAbierto ? (
         <section style={reportePanelStyle}>
           <div style={{ color: 'var(--vg-text-strong)', fontWeight: 700 }}>Reporte de cuentas por cobrar en PDF</div>
           <div style={reporteFiltrosStyle(isMobile)}>
@@ -263,7 +269,10 @@ function CuentasPorCobrarPage({ isMobile, onBack, embedded = false, refreshToken
         </section>
       ) : null}
 
-      {!embedded && tipoReporte === 'notas_entrega' ? (
+      {!embedded && tipoReporte === 'manuales' ? (
+        <CuentasManuales direccion="cobrar" isMobile={isMobile} solicitudCreacion={solicitudCreacion}
+          selectorReporte={selectorReporte} />
+      ) : !embedded && tipoReporte === 'notas_entrega' ? (
         <NotasEntregaHistorialPage isMobile={isMobile} embedded />
       ) : (
         <>
@@ -414,47 +423,6 @@ const embeddedHeaderStyle = {
   textTransform: 'uppercase',
   letterSpacing: '0.1em',
 };
-
-const headerWrapStyle = (isMobile) => ({
-  display: 'flex',
-  justifyContent: 'space-between',
-  alignItems: isMobile ? 'flex-start' : 'center',
-  flexDirection: isMobile ? 'column' : 'row',
-  gap: 12,
-});
-
-const eyebrowStyle = {
-  fontSize: 12,
-  letterSpacing: '0.12em',
-  textTransform: 'uppercase',
-  color: 'var(--vg-f-f7a5a5)',
-  marginBottom: 8,
-};
-
-const titleStyle = (isMobile) => ({
-  margin: 0,
-  color: 'var(--vg-text-strong)',
-  fontSize: isMobile ? 26 : 32,
-  fontWeight: 700,
-});
-
-const subtitleStyle = {
-  margin: '8px 0 0',
-  color: 'var(--vg-f-d2c3c3)',
-  lineHeight: 1.6,
-  maxWidth: 640,
-};
-
-const backButtonStyle = (isMobile) => ({
-  border: '1px solid var(--vg-f-ff7373-a340)',
-  borderRadius: 999,
-  padding: isMobile ? '11px 16px' : '10px 16px',
-  background: 'rgba(var(--vg-ink), 0.03)',
-  color: 'var(--vg-text-strong)',
-  fontWeight: 600,
-  cursor: 'pointer',
-  width: isMobile ? '100%' : 'auto',
-});
 
 const emptyStateStyle = {
   minHeight: 100,
